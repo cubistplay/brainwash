@@ -1,9 +1,11 @@
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 from brainwash.io import load_jsonl
 from brainwash.memory import MemoryLedger
+from brainwash.memory.ledger import MemoryLifecyclePolicy
 from brainwash.memory.promotion import PromotionPolicy
 from brainwash.schema import CorrectionRequest
 
@@ -98,6 +100,114 @@ class MemoryLedgerTests(unittest.TestCase):
 
         self.assertTrue(cluster["ready_for_training"])
         self.assertEqual(cluster["reasons"], [])
+
+    def test_lifecycle_policy_excludes_future_expired_and_retired_records(self):
+        requests = [
+            self._request("active", "Seoul"),
+            CorrectionRequest(
+                id="future",
+                prompt="Where is Acme HQ?",
+                kind="fact",
+                target_output="Seoul",
+                metadata={
+                    "subject": "Acme",
+                    "relation": "headquarters",
+                    "valid_from": "2026-08-22T00:00:00Z",
+                },
+            ),
+            CorrectionRequest(
+                id="expired",
+                prompt="Where is Acme HQ?",
+                kind="fact",
+                target_output="Seoul",
+                metadata={
+                    "subject": "Acme",
+                    "relation": "headquarters",
+                    "valid_until": "2026-08-20T00:00:00Z",
+                },
+            ),
+            CorrectionRequest(
+                id="retired",
+                prompt="Where is Acme HQ?",
+                kind="fact",
+                target_output="Seoul",
+                metadata={
+                    "subject": "Acme",
+                    "relation": "headquarters",
+                    "status": "retired",
+                },
+            ),
+        ]
+        ledger = MemoryLedger.from_requests(requests)
+        as_of = datetime(2026, 8, 21, tzinfo=timezone.utc)
+
+        report = ledger.lifecycle_report(as_of=as_of)
+
+        record_ids = {record.correction_id: record.id for record in ledger.records}
+        self.assertEqual(
+            [record.correction_id for record in ledger.active_records(as_of=as_of)],
+            ["active"],
+        )
+        self.assertEqual(
+            {
+                decision["record_id"]: decision["reason"]
+                for decision in report["decisions"]
+            },
+            {
+                record_ids["active"]: "active",
+                record_ids["future"]: "not_started",
+                record_ids["expired"]: "expired",
+                record_ids["retired"]: "status_retired",
+            },
+        )
+
+    def test_lifecycle_policy_reports_invalid_validity_timestamp(self):
+        ledger = MemoryLedger.from_requests(
+            [
+                CorrectionRequest(
+                    id="invalid",
+                    prompt="Where is Acme HQ?",
+                    kind="fact",
+                    target_output="Seoul",
+                    metadata={
+                        "subject": "Acme",
+                        "relation": "headquarters",
+                        "valid_from": "not-a-timestamp",
+                    },
+                )
+            ]
+        )
+        policy = MemoryLifecyclePolicy(datetime(2026, 8, 21, tzinfo=timezone.utc))
+
+        decision = policy.evaluate(ledger.records[0])
+
+        self.assertFalse(decision.active)
+        self.assertEqual(decision.reason, "invalid_valid_from")
+
+    def test_write_artifacts_includes_lifecycle_audit(self):
+        ledger = MemoryLedger.from_requests(
+            [
+                CorrectionRequest(
+                    id="future",
+                    prompt="Where is Acme HQ?",
+                    kind="fact",
+                    target_output="Seoul",
+                    metadata={
+                        "subject": "Acme",
+                        "relation": "headquarters",
+                        "valid_from": "2999-01-01T00:00:00Z",
+                    },
+                )
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            artifacts = ledger.write_artifacts(tmp)
+
+            lifecycle_rows = load_jsonl(artifacts["memory_lifecycle"])
+            active_rows = load_jsonl(artifacts["active_memory"])
+
+        self.assertEqual(lifecycle_rows[0]["reason"], "not_started")
+        self.assertEqual(active_rows, [])
 
     def test_conflicting_active_records_are_reported(self):
         requests = [
