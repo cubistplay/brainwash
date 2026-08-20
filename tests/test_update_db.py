@@ -16,6 +16,7 @@ from brainwash.memory.update_db import (
     RetrievalStrategy,
     UpdateDb,
 )
+from brainwash.memory.ledger import MemoryRecord
 from brainwash.schema import CorrectionRequest
 
 setUpModule, tearDownModule = use_keyword_matcher()
@@ -47,6 +48,18 @@ class UpdateDbTests(unittest.TestCase):
                 "relation": "headquarters",
                 "answer_type": "city",
             },
+        )
+
+    @staticmethod
+    def _promotion_record(record_id: str, target: str) -> MemoryRecord:
+        return MemoryRecord(
+            id=record_id,
+            correction_id="",
+            record_type="fact_patch",
+            subject="Microsoft",
+            relation="headquarters",
+            target=target,
+            prompt_patterns=[f"Where is Microsoft headquartered? {record_id}"],
         )
 
     def test_default_retrieval_strategies_keep_query_order(self):
@@ -184,6 +197,35 @@ class UpdateDbTests(unittest.TestCase):
                             }
                         ]
                     )
+
+    def test_promotion_candidates_return_record_ids_in_stable_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with UpdateDb.create(Path(tmp) / "update.db") as db:
+                db.ingest_memory_records(
+                    [
+                        self._promotion_record("memory-b", "Seoul"),
+                        self._promotion_record("memory-a", "Seoul"),
+                    ]
+                )
+
+                candidates = db.promotion_candidates(many_min=2)
+
+                self.assertEqual(candidates[0].record_ids, ("memory-a", "memory-b"))
+
+    def test_promotion_candidates_normalize_equivalent_targets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with UpdateDb.create(Path(tmp) / "update.db") as db:
+                db.ingest_memory_records(
+                    [
+                        self._promotion_record("memory-a", "Seoul"),
+                        self._promotion_record("memory-b", " seoul "),
+                    ]
+                )
+
+                candidate = db.promotion_candidates(many_min=2)[0]
+
+                self.assertEqual(candidate.targets, ("Seoul",))
+                self.assertTrue(candidate.ready_for_training)
 
     def test_semantic_rerank_over_multiple_candidates(self):
 
