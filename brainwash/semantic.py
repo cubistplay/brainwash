@@ -19,6 +19,7 @@ ANSWER_TYPES = (
     "number",
     "other",
 )
+DEFAULT_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
 _WORD_RE = re.compile(r"\w+", re.UNICODE)
 
@@ -65,8 +66,7 @@ class EmbeddingMatcher:
 
     def __init__(self, model_name: str | None = None) -> None:
         self.model_name = model_name or os.environ.get(
-            "BRAINWASH_EMBED_MODEL",
-            "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+            "BRAINWASH_EMBED_MODEL", DEFAULT_EMBEDDING_MODEL
         )
         self._torch = None
         self._tokenizer = None
@@ -198,8 +198,7 @@ class MatcherSettings:
         return cls(
             choice=os.environ.get("BRAINWASH_MATCHER", "").strip().lower(),
             embedding_model=os.environ.get(
-                "BRAINWASH_EMBED_MODEL",
-                "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+                "BRAINWASH_EMBED_MODEL", DEFAULT_EMBEDDING_MODEL
             ),
             llm_provider=os.environ.get("BRAINWASH_LLM_PROVIDER", "claude"),
         )
@@ -209,16 +208,21 @@ class MatcherSettings:
         if self.choice in {"", "off", "none"}:
             return None
         if self.choice == "lexical":
-            return _env_matcher("lexical", LexicalMatcher)
+            return _env_matcher(("lexical", ""), LexicalMatcher)
         if self.choice == "embedding":
             return _env_matcher(
-                "embedding", lambda: EmbeddingMatcher(self.embedding_model)
+                ("embedding", self.embedding_model),
+                lambda: EmbeddingMatcher(self.embedding_model),
             )
         if self.choice == "llm":
-            return _env_matcher("llm", lambda: _make_llm_matcher(self.llm_provider))
+            return _env_matcher(
+                ("llm", self.llm_provider),
+                lambda: _make_llm_matcher(self.llm_provider),
+            )
         if self.choice == "auto" and _embedding_available():
             return _env_matcher(
-                "embedding", lambda: EmbeddingMatcher(self.embedding_model)
+                ("embedding", self.embedding_model),
+                lambda: EmbeddingMatcher(self.embedding_model),
             )
         return None
 
@@ -236,10 +240,10 @@ def get_matcher() -> SemanticMatcher | None:
     return MatcherSettings.from_environment().resolve()
 
 
-_ENV_CACHE: dict[str, SemanticMatcher | None] = {}
+_ENV_CACHE: dict[tuple[str, str], SemanticMatcher | None] = {}
 
 
-def _env_matcher(key: str, factory) -> SemanticMatcher | None:
+def _env_matcher(key: tuple[str, str], factory) -> SemanticMatcher | None:
     if key not in _ENV_CACHE:
         _ENV_CACHE[key] = factory()
     return _ENV_CACHE[key]
