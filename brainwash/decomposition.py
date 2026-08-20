@@ -114,6 +114,37 @@ class StepResult:
 
 
 @dataclass(frozen=True)
+class SupportRetrieval:
+
+    query: str
+    normalized_query: str
+    answer: str | None
+    source: str
+    score: float | None
+    reason: str
+
+    @property
+    def matched(self) -> bool:
+        return self.answer is not None
+
+    @classmethod
+    def for_query(
+        cls,
+        question: str,
+        answer: str | None,
+        source: str,
+        score: float | None,
+        reason: str,
+    ) -> "SupportRetrieval":
+        return cls(
+            question, _normalize_question(question), answer, source, score, reason
+        )
+
+    def to_dict(self) -> dict[str, object]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class DecompositionAnswer:
     prompt: str
     answer: str
@@ -670,22 +701,31 @@ class SupportKnowledgeStore:
             )
 
     def retrieve(self, question: str) -> str | None:
+        return self.retrieve_with_trace(question).answer
+
+    def retrieve_with_trace(self, question: str) -> SupportRetrieval:
         exact = self._answers.get(_normalize_question(question))
         if exact:
-            return exact
+            return SupportRetrieval.for_query(
+                question, exact, "exact", 1.0, "normalized question matched"
+            )
 
         matcher = get_matcher()
         if matcher is not None and self._items:
             semantic = self._semantic_retrieve(question, matcher)
             if semantic is not None:
-                return semantic
+                return SupportRetrieval.for_query(
+                    question, semantic, "semantic", 0.6, "semantic similarity matched"
+                )
 
         query_tokens = _support_tokens(question)
         expected_answer_type = _infer_question_answer_type(question)
         if expected_answer_type == "city":
             query_tokens.add("location")
         if len(query_tokens) < 2:
-            return None
+            return SupportRetrieval.for_query(
+                question, None, "none", None, "not enough query tokens"
+            )
 
         best_answer = None
         best_score = 0.0
@@ -702,7 +742,23 @@ class SupportKnowledgeStore:
             if score > best_score:
                 best_score = score
                 best_answer = answer
-        return best_answer if best_score >= 0.6 else None
+        if best_answer is None or best_score < 0.6:
+            return SupportRetrieval.for_query(
+                question,
+                None,
+                "none",
+                best_score or None,
+                "no lexical match above threshold",
+            )
+        return SupportRetrieval.for_query(
+            question, best_answer, "lexical", best_score, "token overlap matched"
+        )
+
+    def retrieve_many_with_trace(
+        self, questions: Iterable[str]
+    ) -> list[SupportRetrieval]:
+
+        return [self.retrieve_with_trace(question) for question in questions]
 
     def _semantic_retrieve(
         self, question: str, matcher, *, min_score: float = 0.6
