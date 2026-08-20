@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from brainwash.io import ensure_dir, write_json, write_jsonl
+from brainwash.memory.promotion import PromotionPolicy
 from brainwash.schema import CorrectionKind, CorrectionRequest
 
 
@@ -65,7 +66,11 @@ class MemoryRecord:
 
     @property
     def key(self) -> tuple[str, str, str]:
-        return (_normalize_key(self.subject), _normalize_key(self.relation), _normalize_key(self.scope))
+        return (
+            _normalize_key(self.subject),
+            _normalize_key(self.relation),
+            _normalize_key(self.scope),
+        )
 
     @classmethod
     def from_request(cls, request: CorrectionRequest) -> "MemoryRecord | None":
@@ -76,7 +81,9 @@ class MemoryRecord:
         subject = metadata.get("subject")
         relation = metadata.get("relation")
         if not subject or not relation:
-            inferred_subject, inferred_relation = _infer_subject_relation(request.prompt)
+            inferred_subject, inferred_relation = _infer_subject_relation(
+                request.prompt
+            )
             subject = subject or inferred_subject
             relation = relation or inferred_relation
         if request.kind == CorrectionKind.FACT:
@@ -91,7 +98,11 @@ class MemoryRecord:
         prompt_patterns = [request.prompt, *request.paraphrases]
         valid_from = metadata.get("valid_from")
         return cls(
-            id=str(metadata.get("memory_id", _stable_memory_id(request.id or request.prompt, target))),
+            id=str(
+                metadata.get(
+                    "memory_id", _stable_memory_id(request.id or request.prompt, target)
+                )
+            ),
             correction_id=request.id or "",
             record_type=record_type,
             subject=str(subject),
@@ -104,7 +115,9 @@ class MemoryRecord:
             priority=priority,
             status=str(metadata.get("status", "active")),
             valid_from=str(valid_from) if valid_from else None,
-            valid_until=str(metadata["valid_until"]) if metadata.get("valid_until") else None,
+            valid_until=(
+                str(metadata["valid_until"]) if metadata.get("valid_until") else None
+            ),
             supersedes=[str(item) for item in metadata.get("supersedes", [])],
             risk_level=request.risk_level.value,
             source=str(metadata.get("source", "correction_request")),
@@ -147,7 +160,13 @@ class MemoryLedger:
 
     @classmethod
     def from_requests(cls, requests: list[CorrectionRequest]) -> "MemoryLedger":
-        return cls([record for request in requests if (record := MemoryRecord.from_request(request))])
+        return cls(
+            [
+                record
+                for request in requests
+                if (record := MemoryRecord.from_request(request))
+            ]
+        )
 
     @classmethod
     def from_jsonl(cls, path: str | Path) -> "MemoryLedger":
@@ -162,7 +181,10 @@ class MemoryLedger:
         by_key: dict[tuple[str, str, str], MemoryRecord] = {}
         for record in self.active_records():
             current = by_key.get(record.key)
-            if current is None or (record.priority, record.created_at) >= (current.priority, current.created_at):
+            if current is None or (record.priority, record.created_at) >= (
+                current.priority,
+                current.created_at,
+            ):
                 by_key[record.key] = record
         return list(by_key.values())
 
@@ -193,29 +215,41 @@ class MemoryLedger:
             index["|".join(record.key)] = record.id
         return index
 
-    def promotion_report(self, many_min: int) -> dict[str, Any]:
-        grouped: dict[tuple[str, str, str], list[MemoryRecord]] = {}
-        for record in self.active_records():
-            grouped.setdefault(record.key, []).append(record)
-        clusters = []
-        for key, records in sorted(grouped.items(), key=lambda item: len(item[1]), reverse=True):
-            clusters.append(
-                {
-                    "key": {"subject": key[0], "relation": key[1], "scope": key[2]},
-                    "size": len(records),
-                    "ready_for_training": len(records) >= many_min,
-                    "record_ids": [record.id for record in records],
-                }
-            )
-        return {"many_min": many_min, "clusters": clusters}
+    def promotion_report(
+        self,
+        many_min: int | None = None,
+        *,
+        policy: PromotionPolicy | None = None,
+    ) -> dict[str, object]:
+        """Report policy decisions for active records without changing the ledger.
 
-    def write_artifacts(self, output_dir: str | Path, many_min: int = 300) -> dict[str, str]:
+        ``many_min`` retains the existing convenience API.  A caller that needs
+        a reviewed exception, such as a high-risk manual workflow, can pass an
+        explicit policy instead of adding another ledger-specific branch.
+        """
+
+        if policy is not None and many_min is not None and policy.many_min != many_min:
+            raise ValueError("many_min must match the explicit promotion policy")
+        resolved_policy = policy or PromotionPolicy(many_min=many_min or 300)
+        return resolved_policy.report(self.active_records())
+
+    def write_artifacts(
+        self, output_dir: str | Path, many_min: int = 300
+    ) -> dict[str, str]:
         target = ensure_dir(output_dir)
-        ledger_path = write_jsonl(target / "memory_ledger.jsonl", (record.to_dict() for record in self.records))
-        active_path = write_jsonl(target / "active_memory.jsonl", (record.to_dict() for record in self.active_snapshot()))
+        ledger_path = write_jsonl(
+            target / "memory_ledger.jsonl",
+            (record.to_dict() for record in self.records),
+        )
+        active_path = write_jsonl(
+            target / "active_memory.jsonl",
+            (record.to_dict() for record in self.active_snapshot()),
+        )
         conflicts_path = write_json(target / "memory_conflicts.json", self.conflicts())
         index_path = write_json(target / "memory_index.json", self.exact_index())
-        promotion_path = write_json(target / "promotion_report.json", self.promotion_report(many_min))
+        promotion_path = write_json(
+            target / "promotion_report.json", self.promotion_report(many_min)
+        )
         return {
             "memory_ledger": str(ledger_path),
             "active_memory": str(active_path),
@@ -223,4 +257,3 @@ class MemoryLedger:
             "memory_index": str(index_path),
             "promotion_report": str(promotion_path),
         }
-
