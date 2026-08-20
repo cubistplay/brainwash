@@ -14,7 +14,14 @@ from brainwash.schema import AlgorithmName, AlgorithmPlan, CorrectionRequest
 
 
 def preference_plan(algorithm):
-    return AlgorithmPlan(algorithm=algorithm, reason="test")
+    return AlgorithmPlan(
+        algorithm=algorithm,
+        reason="test",
+        confidence=1.0,
+        batch_size=1,
+        requires_training=True,
+        requires_model_weights=False,
+    )
 
 
 class PreferenceRecordStrategyTests(unittest.TestCase):

@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from brainwash.algorithms.base import AlgorithmRunResult
 from brainwash.io import ensure_dir, write_json, write_jsonl
 from brainwash.schema import AlgorithmName, AlgorithmPlan, CorrectionRequest
 
-
-TRAIN_SIMPO_SCRIPT = r'''from __future__ import annotations
+TRAIN_SIMPO_SCRIPT = r"""from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
@@ -143,21 +144,28 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-'''
+"""
 
 
-class SimPOPreferenceAdapter:
-    name = AlgorithmName.SIMPO
+@dataclass(frozen=True)
+class PreferenceDataset:
+    """Serialized training rows and records intentionally omitted by a policy."""
 
-    def prepare(
-        self,
-        requests: list[CorrectionRequest],
-        output_dir: Path,
-        plan: AlgorithmPlan,
-        base_model: str | None = None,
-    ) -> AlgorithmRunResult:
-        ensure_dir(output_dir)
-        rows = []
+    rows: list[dict[str, object]]
+    skipped: int = 0
+
+
+class PreferenceRecordStrategy(Protocol):
+    """Transforms correction requests into the row shape required by one objective."""
+
+    def build(self, requests: list[CorrectionRequest]) -> PreferenceDataset: ...
+
+
+class PairedPreferenceRecords:
+    """Build one chosen/rejected row only when a request has a complete pair."""
+
+    def build(self, requests: list[CorrectionRequest]) -> PreferenceDataset:
+        rows: list[dict[str, object]] = []
         skipped = 0
         for request in requests:
             chosen = request.desired_output
@@ -165,81 +173,22 @@ class SimPOPreferenceAdapter:
             if not chosen or not rejected:
                 skipped += 1
                 continue
-            rows.append({"id": request.id, "prompt": request.prompt, "chosen": chosen, "rejected": rejected})
-        train_path = write_jsonl(output_dir / "train_preference.jsonl", rows)
-        script_path = output_dir / "train_simpo.py"
-        script_path.write_text(TRAIN_SIMPO_SCRIPT, encoding="utf-8")
-        config_path = write_json(
-            output_dir / "simpo_config.json",
-            {
-                "algorithm": self.name.value,
-                "base_model": base_model,
-                "train_file": str(train_path),
-                "beta": 2.0,
-                "gamma": 0.5,
-                "skipped_without_pair": skipped,
-            },
-        )
-        model_arg = base_model or "<base-model>"
-        command = (
-            f"python {script_path} --base-model {model_arg} --train-file {train_path} "
-            f"--output-dir {output_dir / 'adapter'}"
-        )
-        return AlgorithmRunResult(
-            self.name,
-            output_dir,
-            artifacts={"train_file": str(train_path), "script": str(script_path), "config": str(config_path)},
-            commands=[command],
-            notes=[
-                "Prepared SimPO preference tuning data.",
-                "Use generated rejected outputs carefully; noisy negatives can over-correct behavior.",
-            ],
-        )
+            rows.append(
+                {
+                    "id": request.id,
+                    "prompt": request.prompt,
+                    "chosen": chosen,
+                    "rejected": rejected,
+                }
+            )
+        return PreferenceDataset(rows=rows, skipped=skipped)
 
 
-class DPOExportAdapter(SimPOPreferenceAdapter):
-    name = AlgorithmName.DPO
+class BinaryPreferenceRecords:
+    """Build independent positive and negative rows for binary preference objectives."""
 
-    def prepare(
-        self,
-        requests: list[CorrectionRequest],
-        output_dir: Path,
-        plan: AlgorithmPlan,
-        base_model: str | None = None,
-    ) -> AlgorithmRunResult:
-        result = super().prepare(requests, output_dir, plan, base_model=base_model)
-        config_path = write_json(
-            output_dir / "dpo_config.json",
-            {
-                "algorithm": self.name.value,
-                "base_model": base_model,
-                "train_file": result.artifacts["train_file"],
-                "note": "Use this chosen/rejected file with a DPO trainer if SimPO is not desired.",
-            },
-        )
-        artifacts = dict(result.artifacts)
-        artifacts["dpo_config"] = str(config_path)
-        return AlgorithmRunResult(
-            self.name,
-            output_dir,
-            artifacts=artifacts,
-            commands=[],
-            notes=["Prepared DPO preference data. SimPO script is present but DPO trainer wiring is left explicit."],
-        )
-
-
-class KTOExportAdapter:
-    name = AlgorithmName.KTO
-
-    def prepare(
-        self,
-        requests: list[CorrectionRequest],
-        output_dir: Path,
-        plan: AlgorithmPlan,
-        base_model: str | None = None,
-    ) -> AlgorithmRunResult:
-        ensure_dir(output_dir)
-        rows = []
+    def build(self, requests: list[CorrectionRequest]) -> PreferenceDataset:
+        rows: list[dict[str, object]] = []
         for request in requests:
             if request.desired_output:
                 rows.append(
@@ -259,7 +208,143 @@ class KTOExportAdapter:
                         "label": False,
                     }
                 )
-        train_path = write_jsonl(output_dir / "train_kto.jsonl", rows)
+        return PreferenceDataset(rows=rows)
+
+
+class PreferenceExportAdapter:
+    """Template method for writing policy-specific preference records to JSONL."""
+
+    name: AlgorithmName
+    record_strategy: PreferenceRecordStrategy
+    train_filename: str
+
+    def _export_dataset(
+        self,
+        requests: list[CorrectionRequest],
+        output_dir: Path,
+    ) -> tuple[PreferenceDataset, Path]:
+        ensure_dir(output_dir)
+        dataset = self.record_strategy.build(requests)
+        train_path = write_jsonl(output_dir / self.train_filename, dataset.rows)
+        return dataset, train_path
+
+
+@dataclass(frozen=True)
+class PairedPreferenceAssets:
+    dataset: PreferenceDataset
+    train_path: Path
+    script_path: Path
+    config_path: Path
+
+    def artifacts(self) -> dict[str, str]:
+        return {
+            "train_file": str(self.train_path),
+            "script": str(self.script_path),
+            "config": str(self.config_path),
+        }
+
+
+class PairedPreferenceExportAdapter(PreferenceExportAdapter):
+    record_strategy = PairedPreferenceRecords()
+    train_filename = "train_preference.jsonl"
+
+    def _prepare_paired_assets(
+        self,
+        requests: list[CorrectionRequest],
+        output_dir: Path,
+        base_model: str | None,
+    ) -> PairedPreferenceAssets:
+        dataset, train_path = self._export_dataset(requests, output_dir)
+        script_path = output_dir / "train_simpo.py"
+        script_path.write_text(TRAIN_SIMPO_SCRIPT, encoding="utf-8")
+        config_path = write_json(
+            output_dir / "simpo_config.json",
+            {
+                "algorithm": self.name.value,
+                "base_model": base_model,
+                "train_file": str(train_path),
+                "beta": 2.0,
+                "gamma": 0.5,
+                "skipped_without_pair": dataset.skipped,
+            },
+        )
+        return PairedPreferenceAssets(dataset, train_path, script_path, config_path)
+
+
+class SimPOPreferenceAdapter(PairedPreferenceExportAdapter):
+    name = AlgorithmName.SIMPO
+
+    def prepare(
+        self,
+        requests: list[CorrectionRequest],
+        output_dir: Path,
+        plan: AlgorithmPlan,
+        base_model: str | None = None,
+    ) -> AlgorithmRunResult:
+        assets = self._prepare_paired_assets(requests, output_dir, base_model)
+        model_arg = base_model or "<base-model>"
+        command = (
+            f"python {assets.script_path} --base-model {model_arg} --train-file {assets.train_path} "
+            f"--output-dir {output_dir / 'adapter'}"
+        )
+        return AlgorithmRunResult(
+            self.name,
+            output_dir,
+            artifacts=assets.artifacts(),
+            commands=[command],
+            notes=[
+                "Prepared SimPO preference tuning data.",
+                "Use generated rejected outputs carefully; noisy negatives can over-correct behavior.",
+            ],
+        )
+
+
+class DPOExportAdapter(PairedPreferenceExportAdapter):
+    name = AlgorithmName.DPO
+
+    def prepare(
+        self,
+        requests: list[CorrectionRequest],
+        output_dir: Path,
+        plan: AlgorithmPlan,
+        base_model: str | None = None,
+    ) -> AlgorithmRunResult:
+        assets = self._prepare_paired_assets(requests, output_dir, base_model)
+        config_path = write_json(
+            output_dir / "dpo_config.json",
+            {
+                "algorithm": self.name.value,
+                "base_model": base_model,
+                "train_file": str(assets.train_path),
+                "note": "Use this chosen/rejected file with a DPO trainer if SimPO is not desired.",
+            },
+        )
+        artifacts = assets.artifacts()
+        artifacts["dpo_config"] = str(config_path)
+        return AlgorithmRunResult(
+            self.name,
+            output_dir,
+            artifacts=artifacts,
+            commands=[],
+            notes=[
+                "Prepared DPO preference data. SimPO script is present but DPO trainer wiring is left explicit."
+            ],
+        )
+
+
+class KTOExportAdapter(PreferenceExportAdapter):
+    name = AlgorithmName.KTO
+    record_strategy = BinaryPreferenceRecords()
+    train_filename = "train_kto.jsonl"
+
+    def prepare(
+        self,
+        requests: list[CorrectionRequest],
+        output_dir: Path,
+        plan: AlgorithmPlan,
+        base_model: str | None = None,
+    ) -> AlgorithmRunResult:
+        _, train_path = self._export_dataset(requests, output_dir)
         config_path = write_json(
             output_dir / "kto_config.json",
             {
