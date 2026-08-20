@@ -3,7 +3,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from brainwash.algorithms.registry import AlgorithmRegistry
+from brainwash.algorithms.registry import AlgorithmRegistry, default_registry
 from brainwash.pipeline import BrainwashPipeline
 from brainwash.schema import AlgorithmName, AlgorithmPlan, CorrectionScale, ControlMode
 
@@ -49,6 +49,11 @@ class AlgorithmRegistryTests(unittest.TestCase):
         registry.register(replacement, replace=True)
 
         self.assertIs(registry.require(AlgorithmName.DATA_PREP), replacement)
+
+    def test_default_registry_preserves_rag_adapter_identity(self):
+        adapter = default_registry().require(AlgorithmName.RAG_CONTEXT_PATCH)
+
+        self.assertEqual(adapter.name, AlgorithmName.RAG_CONTEXT_PATCH)
 
 
 class PipelineRegistryIntegrationTests(unittest.TestCase):
