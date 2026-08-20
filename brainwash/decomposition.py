@@ -750,10 +750,14 @@ class SupportKnowledgeStore:
 
         matcher = get_matcher()
         if matcher is not None and self._items:
-            semantic = self._semantic_retrieve(question, matcher)
+            semantic, semantic_score = self._semantic_retrieve(question, matcher)
             if semantic is not None:
                 return SupportRetrieval.for_query(
-                    question, semantic, "semantic", 0.6, "semantic similarity matched"
+                    question,
+                    semantic,
+                    "semantic",
+                    semantic_score,
+                    "semantic similarity matched",
                 )
 
         query_tokens = _support_tokens(question)
@@ -801,7 +805,7 @@ class SupportKnowledgeStore:
 
     def _semantic_retrieve(
         self, question: str, matcher, *, min_score: float = 0.6
-    ) -> str | None:
+    ) -> tuple[str | None, float | None]:
         """Best stored answer by semantic similarity, gated by answer type.
 
         Language- and vocabulary-agnostic, so it recalls e.g. Korean questions
@@ -817,7 +821,7 @@ class SupportKnowledgeStore:
                 continue
             if sim >= best:
                 best, best_answer = sim, answer
-        return best_answer
+        return best_answer, best if best_answer is not None else None
 
     @classmethod
     def from_mquake_cases(
