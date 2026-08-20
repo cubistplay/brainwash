@@ -317,6 +317,10 @@ class UpdateDb:
         else:
             memory_count = 0
 
+        lifecycle_path = run / "memory_lifecycle.jsonl"
+        if lifecycle_path.exists():
+            self.ingest_memory_lifecycle_rows(_load_jsonl(lifecycle_path))
+
         eval_path = run / "eval_cases.jsonl"
         if eval_path.exists():
             eval_count = self.ingest_eval_case_rows(_load_jsonl(eval_path))
@@ -339,6 +343,43 @@ class UpdateDb:
             self._upsert_aliases(record)
             count += 1
         return count
+
+    def ingest_memory_lifecycle_rows(self, rows: Iterable[dict[str, Any]]) -> int:
+
+        count = 0
+        for row in rows:
+            memory_id = str(row.get("record_id") or "")
+            evaluated_at = str(row.get("as_of") or "")
+            if not memory_id or not evaluated_at:
+                continue
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO memory_lifecycle_events (
+                  memory_id, active, reason, evaluated_at, source
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    memory_id,
+                    1 if row.get("active") else 0,
+                    str(row.get("reason") or "unknown"),
+                    evaluated_at,
+                    str(row.get("source") or "artifact_import"),
+                ),
+            )
+            count += 1
+        return count
+
+    def lifecycle_events(self, memory_id: str) -> list[dict[str, object]]:
+        rows = self.conn.execute(
+            """
+            SELECT memory_id, active, reason, evaluated_at, source
+            FROM memory_lifecycle_events
+            WHERE memory_id = ?
+            ORDER BY evaluated_at DESC
+            """,
+            (memory_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     def ingest_eval_cases(self, requests: list[CorrectionRequest]) -> int:
         return self.ingest_eval_case_rows(

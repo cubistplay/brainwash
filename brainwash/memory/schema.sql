@@ -67,6 +67,21 @@ CREATE INDEX IF NOT EXISTS idx_memory_priority
 CREATE INDEX IF NOT EXISTS idx_memory_type
   ON memory_records(record_type, status);
 
+CREATE TABLE IF NOT EXISTS memory_lifecycle_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  memory_id TEXT NOT NULL,
+  active INTEGER NOT NULL CHECK (active IN (0, 1)),
+  reason TEXT NOT NULL,
+  evaluated_at TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'artifact_import',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(memory_id, evaluated_at, source),
+  FOREIGN KEY (memory_id) REFERENCES memory_records(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_lifecycle_events_lookup
+  ON memory_lifecycle_events(memory_id, evaluated_at DESC);
+
 CREATE TABLE IF NOT EXISTS aliases (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   subject_key TEXT NOT NULL,
