@@ -5,7 +5,13 @@ try:
 except ImportError:
     from matcher_stub import use_keyword_matcher
 
-from brainwash.benchmarks import load_counterfact_requests, load_mquake_requests
+from brainwash.benchmarks import (
+    BenchmarkProvenance,
+    BenchmarkRequestFactory,
+    BenchmarkRequestSpec,
+    load_counterfact_requests,
+    load_mquake_requests,
+)
 from brainwash.conversation import ConversationResolver
 
 setUpModule, tearDownModule = use_keyword_matcher()
@@ -171,6 +177,52 @@ class ConversationResolutionHistoryTests(unittest.TestCase):
 
         self.assertEqual(resolved.status, "resolved")
         self.assertEqual(len(resolver.history), 1)
+
+
+class BenchmarkProvenanceTests(unittest.TestCase):
+    def test_provenance_metadata_cannot_be_overridden_by_adapter_extra_metadata(self):
+        factory = BenchmarkRequestFactory(
+            answer_type_resolver=lambda prompt, relation: None
+        )
+
+        request = factory.create(
+            BenchmarkRequestSpec(
+                id="counterfact-7",
+                prompt="Where is Acme headquartered?",
+                target="Seoul",
+                bad="Boston",
+                subject="Acme",
+                relation="headquarters",
+                evidence="Benchmark fixture.",
+                extra_metadata={"benchmark_source": "not-the-source"},
+                provenance=BenchmarkProvenance("counterfact", "7"),
+            )
+        )
+
+        self.assertEqual(request.metadata["benchmark_source"], "counterfact")
+        self.assertEqual(request.metadata["benchmark_reference"], "counterfact:7")
+
+    def test_mquake_provenance_uses_source_rewrite_index_and_string_case_id(self):
+        rows = [
+            {
+                "case_id": 17,
+                "requested_rewrite": [
+                    {"subject": "Missing target", "prompt": "{} is based in"},
+                    {
+                        "subject": "Microsoft",
+                        "prompt": "{} is headquartered in",
+                        "target_new": {"str": "Seoul"},
+                    },
+                ],
+            }
+        ]
+
+        requests, _ = load_mquake_requests(rows)
+
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0].metadata["benchmark_case_id"], "17")
+        self.assertEqual(requests[0].metadata["benchmark_rewrite_index"], 1)
+        self.assertEqual(requests[0].metadata["benchmark_reference"], "mquake:17#1")
 
 
 if __name__ == "__main__":
