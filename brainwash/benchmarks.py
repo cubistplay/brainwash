@@ -86,7 +86,7 @@ class BenchmarkProvenance:
     """Source coordinates needed to trace a request back to its benchmark row."""
 
     source: str
-    case_id: Any
+    case_id: str
     rewrite_index: int | None = None
 
     @classmethod
@@ -99,7 +99,7 @@ class BenchmarkProvenance:
     ) -> "BenchmarkProvenance":
         return cls(
             source=source,
-            case_id=row.get("case_id", row.get("example_type", fallback_case_id)),
+            case_id=str(row.get("case_id", row.get("example_type", fallback_case_id))),
             rewrite_index=rewrite_index,
         )
 
@@ -145,10 +145,10 @@ class BenchmarkRequestFactory:
     def create(self, spec: BenchmarkRequestSpec) -> CorrectionRequest:
         provenance_metadata = spec.provenance.to_metadata() if spec.provenance else {}
         metadata = {
-            **provenance_metadata,
             **dict(spec.extra_metadata),
             "subject": spec.subject,
             "relation": spec.relation,
+            **provenance_metadata,
         }
         answer_type = self._answer_type_resolver(spec.prompt, spec.relation)
         if answer_type:
@@ -303,7 +303,7 @@ def load_mquake_requests(
                         evidence="MQuAKE-style benchmark sample.",
                         extra_metadata={"mquake_case_id": case_id},
                         provenance=BenchmarkProvenance.from_row(
-                            "mquake", row, len(requests), len(requests)
+                            "mquake", row, len(requests), index
                         ),
                     )
                 )
