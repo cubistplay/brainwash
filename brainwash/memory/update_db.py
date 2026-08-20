@@ -462,29 +462,36 @@ class UpdateDb:
 
         if many_min < 1:
             raise ValueError("many_min must be at least one")
-        rows = self.conn.execute(
-            """
-            SELECT subject_key, relation, scope,
-                   GROUP_CONCAT(id) AS record_ids,
-                   GROUP_CONCAT(DISTINCT target) AS targets,
-                   SUM(CASE WHEN risk_level = 'high' THEN 1 ELSE 0 END) AS high_risk_records
+        rows = self.conn.execute("""
+            SELECT id, subject_key, relation, scope, target, risk_level
             FROM memory_records
             WHERE status = 'active'
-            GROUP BY subject_key, relation, scope
-            HAVING COUNT(*) >= ?
-            ORDER BY subject_key, relation, scope
-            """,
-            (many_min,),
-        ).fetchall()
-        return [
-            PromotionCandidate(
-                key=(str(row["subject_key"]), str(row["relation"]), str(row["scope"])),
-                record_ids=tuple(str(row["record_ids"]).split(",")),
-                targets=tuple(str(row["targets"]).split(",")),
-                high_risk_records=int(row["high_risk_records"]),
+            ORDER BY subject_key, relation, scope, id
+            """).fetchall()
+        grouped: dict[tuple[str, str, str], list[sqlite3.Row]] = {}
+        for row in rows:
+            key = (str(row["subject_key"]), str(row["relation"]), str(row["scope"]))
+            grouped.setdefault(key, []).append(row)
+
+        candidates: list[PromotionCandidate] = []
+        for key, members in grouped.items():
+            if len(members) < many_min:
+                continue
+            targets_by_key: dict[str, str] = {}
+            for member in members:
+                target = str(member["target"])
+                targets_by_key.setdefault(_normalize_key(target), target.strip())
+            candidates.append(
+                PromotionCandidate(
+                    key=key,
+                    record_ids=tuple(str(member["id"]) for member in members),
+                    targets=tuple(targets_by_key.values()),
+                    high_risk_records=sum(
+                        member["risk_level"] == "high" for member in members
+                    ),
+                )
             )
-            for row in rows
-        ]
+        return candidates
 
     def ingest_eval_cases(self, requests: list[CorrectionRequest]) -> int:
         return self.ingest_eval_case_rows(
