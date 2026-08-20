@@ -1,8 +1,17 @@
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from typing import Sequence
 
-from brainwash.schema import AlgorithmName, AlgorithmPlan, BatchStats, ControlMode, CorrectionRequest, CorrectionScale
+from brainwash.schema import (
+    AlgorithmName,
+    AlgorithmPlan,
+    BatchStats,
+    ControlMode,
+    CorrectionRequest,
+    CorrectionScale,
+)
 
 
 @dataclass(frozen=True)
@@ -15,165 +24,277 @@ class RouterConfig:
     fact_majority_ratio: float = 0.7
 
 
-class BrainwashRouter:
-    def __init__(self, config: RouterConfig | None = None) -> None:
-        self.config = config or RouterConfig()
+@dataclass(frozen=True)
+class RoutingContext:
 
-    def route(self, requests: list[CorrectionRequest]) -> AlgorithmPlan:
-        if not requests:
-            raise ValueError("Cannot route an empty correction batch.")
+    config: RouterConfig
+    stats: BatchStats
+    warnings: tuple[str, ...]
+    stats_payload: dict[str, object]
 
+    @classmethod
+    def from_requests(
+        cls, requests: list[CorrectionRequest], config: RouterConfig
+    ) -> "RoutingContext":
         stats = BatchStats.from_requests(requests)
-        stats_payload = {
-            **stats.to_dict(),
-            "thresholds": {
-                "small_max": self.config.small_max,
-                "many_min_fact": self.config.many_min_fact,
-                "many_min_behavior_pairs": self.config.many_min_behavior_pairs,
-                "many_min_behavior_examples": self.config.many_min_behavior_examples,
+        return cls(
+            config=config,
+            stats=stats,
+            warnings=tuple(_warnings(stats)),
+            stats_payload={
+                **stats.to_dict(),
+                "thresholds": {
+                    "small_max": config.small_max,
+                    "many_min_fact": config.many_min_fact,
+                    "many_min_behavior_pairs": config.many_min_behavior_pairs,
+                    "many_min_behavior_examples": config.many_min_behavior_examples,
+                },
             },
-        }
-        warnings = self._warnings(stats)
-        total = max(stats.total, 1)
-        behavior_ratio = stats.behavior_count / total
-        fact_ratio = stats.fact_count / total
+        )
 
-        if stats.behavior_count and behavior_ratio >= self.config.behavior_majority_ratio:
-            if stats.preference_pairs >= self.config.many_min_behavior_pairs:
-                return AlgorithmPlan(
-                    algorithm=AlgorithmName.SIMPO,
-                    reason="Many behavioral corrections with chosen/rejected pairs should be preference tuned.",
-                    confidence=0.88,
-                    batch_size=stats.total,
-                    requires_training=True,
-                    requires_model_weights=True,
-                    scale=CorrectionScale.MANY,
-                    control_mode=ControlMode.PREFERENCE_TUNE,
-                    requires_verifier=True,
-                    fallback=AlgorithmName.DPO,
-                    candidates=[AlgorithmName.SIMPO, AlgorithmName.DPO, AlgorithmName.KTO],
-                    warnings=warnings,
-                    stats=stats_payload,
-                )
+    @property
+    def behavior_ratio(self) -> float:
+        return self.stats.behavior_count / max(self.stats.total, 1)
 
-            if stats.total >= self.config.many_min_behavior_examples:
-                return AlgorithmPlan(
-                    algorithm=AlgorithmName.QLORA_SFT,
-                    reason="Many behavioral examples without enough clean pairs should use SFT implemented with a QLoRA adapter.",
-                    confidence=0.72,
-                    batch_size=stats.total,
-                    requires_training=True,
-                    requires_model_weights=True,
-                    scale=CorrectionScale.MANY,
-                    control_mode=ControlMode.TRAIN_ADAPTER,
-                    requires_verifier=True,
-                    fallback=AlgorithmName.KTO,
-                    candidates=[AlgorithmName.QLORA_SFT, AlgorithmName.KTO],
-                    warnings=warnings,
-                    stats=stats_payload,
-                )
+    @property
+    def fact_ratio(self) -> float:
+        return self.stats.fact_count / max(self.stats.total, 1)
 
-            return AlgorithmPlan(
-                algorithm=AlgorithmName.DATA_PREP,
-                reason="Behavioral corrections are not factual memory updates; collect clean examples before SFT or SimPO.",
-                confidence=0.72,
-                batch_size=stats.total,
-                requires_training=False,
-                requires_model_weights=False,
-                scale=CorrectionScale.SMALL if stats.total <= self.config.small_max else CorrectionScale.MIDDLE,
-                control_mode=ControlMode.DATA_PREPARATION,
-                requires_verifier=True,
-                fallback=AlgorithmName.SIMPO if stats.preference_pairs else AlgorithmName.QLORA_SFT,
-                candidates=[AlgorithmName.DATA_PREP, AlgorithmName.SIMPO, AlgorithmName.QLORA_SFT],
-                warnings=warnings,
-                promotion_rule=(
-                        f"Promote when a behavior cluster reaches {self.config.many_min_behavior_pairs} "
-                        "clean preference pairs, or use SFT via QLoRA if only positive examples accumulate."
-                ),
-                stats=stats_payload,
+    @property
+    def batch_scale(self) -> CorrectionScale:
+        return (
+            CorrectionScale.SMALL
+            if self.stats.total <= self.config.small_max
+            else CorrectionScale.MIDDLE
+        )
+
+    def plan(
+        self,
+        *,
+        algorithm: AlgorithmName,
+        reason: str,
+        confidence: float,
+        requires_training: bool,
+        requires_model_weights: bool,
+        scale: CorrectionScale,
+        control_mode: ControlMode,
+        fallback: AlgorithmName,
+        candidates: list[AlgorithmName],
+        promotion_rule: str | None = None,
+    ) -> AlgorithmPlan:
+        return AlgorithmPlan(
+            algorithm=algorithm,
+            reason=reason,
+            confidence=confidence,
+            batch_size=self.stats.total,
+            requires_training=requires_training,
+            requires_model_weights=requires_model_weights,
+            scale=scale,
+            control_mode=control_mode,
+            requires_verifier=True,
+            fallback=fallback,
+            candidates=candidates,
+            warnings=list(self.warnings),
+            promotion_rule=promotion_rule,
+            stats=self.stats_payload,
+        )
+
+
+class RoutingPolicy(ABC):
+
+    @abstractmethod
+    def select(self, context: RoutingContext) -> AlgorithmPlan | None:
+        pass
+
+
+class BehaviorRoutingPolicy(RoutingPolicy):
+    def select(self, context: RoutingContext) -> AlgorithmPlan | None:
+        stats, config = context.stats, context.config
+        if (
+            not stats.behavior_count
+            or context.behavior_ratio < config.behavior_majority_ratio
+        ):
+            return None
+        if stats.preference_pairs >= config.many_min_behavior_pairs:
+            return context.plan(
+                algorithm=AlgorithmName.SIMPO,
+                reason="Many behavioral corrections with chosen/rejected pairs should be preference tuned.",
+                confidence=0.88,
+                requires_training=True,
+                requires_model_weights=True,
+                scale=CorrectionScale.MANY,
+                control_mode=ControlMode.PREFERENCE_TUNE,
+                fallback=AlgorithmName.DPO,
+                candidates=[AlgorithmName.SIMPO, AlgorithmName.DPO, AlgorithmName.KTO],
             )
-
-        if stats.domain_count or stats.broad_scope_count:
-            return AlgorithmPlan(
+        if stats.total >= config.many_min_behavior_examples:
+            return context.plan(
                 algorithm=AlgorithmName.QLORA_SFT,
-                reason="Broad or domain-level corrections should use SFT implemented with a QLoRA adapter.",
-                confidence=0.78,
-                batch_size=stats.total,
+                reason="Many behavioral examples without enough clean pairs should use SFT implemented with a QLoRA adapter.",
+                confidence=0.72,
                 requires_training=True,
                 requires_model_weights=True,
                 scale=CorrectionScale.MANY,
                 control_mode=ControlMode.TRAIN_ADAPTER,
-                requires_verifier=True,
+                fallback=AlgorithmName.KTO,
+                candidates=[AlgorithmName.QLORA_SFT, AlgorithmName.KTO],
+            )
+        return context.plan(
+            algorithm=AlgorithmName.DATA_PREP,
+            reason="Behavioral corrections are not factual memory updates; collect clean examples before SFT or SimPO.",
+            confidence=0.72,
+            requires_training=False,
+            requires_model_weights=False,
+            scale=context.batch_scale,
+            control_mode=ControlMode.DATA_PREPARATION,
+            fallback=(
+                AlgorithmName.SIMPO
+                if stats.preference_pairs
+                else AlgorithmName.QLORA_SFT
+            ),
+            candidates=[
+                AlgorithmName.DATA_PREP,
+                AlgorithmName.SIMPO,
+                AlgorithmName.QLORA_SFT,
+            ],
+            promotion_rule=(
+                f"Promote when a behavior cluster reaches {config.many_min_behavior_pairs} "
+                "clean preference pairs, or use SFT via QLoRA if only positive examples accumulate."
+            ),
+        )
+
+
+class BroadScopeRoutingPolicy(RoutingPolicy):
+    def select(self, context: RoutingContext) -> AlgorithmPlan | None:
+        if not (context.stats.domain_count or context.stats.broad_scope_count):
+            return None
+        return context.plan(
+            algorithm=AlgorithmName.QLORA_SFT,
+            reason="Broad or domain-level corrections should use SFT implemented with a QLoRA adapter.",
+            confidence=0.78,
+            requires_training=True,
+            requires_model_weights=True,
+            scale=CorrectionScale.MANY,
+            control_mode=ControlMode.TRAIN_ADAPTER,
+            fallback=AlgorithmName.LORA_SFT,
+            candidates=[AlgorithmName.QLORA_SFT, AlgorithmName.LORA_SFT],
+        )
+
+
+class FactRoutingPolicy(RoutingPolicy):
+    def select(self, context: RoutingContext) -> AlgorithmPlan | None:
+        stats, config = context.stats, context.config
+        if context.fact_ratio < config.fact_majority_ratio:
+            return None
+        if stats.total >= config.many_min_fact:
+            return context.plan(
+                algorithm=AlgorithmName.QLORA_SFT,
+                reason="Many factual corrections should use SFT via a QLoRA adapter, not one-by-one patches.",
+                confidence=0.8,
+                requires_training=True,
+                requires_model_weights=True,
+                scale=CorrectionScale.MANY,
+                control_mode=ControlMode.TRAIN_ADAPTER,
                 fallback=AlgorithmName.LORA_SFT,
                 candidates=[AlgorithmName.QLORA_SFT, AlgorithmName.LORA_SFT],
-                warnings=warnings,
-                stats=stats_payload,
             )
-
-        if fact_ratio >= self.config.fact_majority_ratio:
-            if stats.total >= self.config.many_min_fact:
-                return AlgorithmPlan(
-                    algorithm=AlgorithmName.QLORA_SFT,
-                    reason="Many factual corrections should use SFT via a QLoRA adapter, not one-by-one patches.",
-                    confidence=0.8,
-                    batch_size=stats.total,
-                    requires_training=True,
-                    requires_model_weights=True,
-                    scale=CorrectionScale.MANY,
-                    control_mode=ControlMode.TRAIN_ADAPTER,
-                    requires_verifier=True,
-                    fallback=AlgorithmName.LORA_SFT,
-                    candidates=[AlgorithmName.QLORA_SFT, AlgorithmName.LORA_SFT],
-                    warnings=warnings,
-                    stats=stats_payload,
-                )
-
-            control_mode = (
+        return context.plan(
+            algorithm=AlgorithmName.MEMORY_STORE,
+            reason="Factual corrections below the training threshold should use Memory Store with retrieval, verification, and promotion tracking.",
+            confidence=0.82,
+            requires_training=False,
+            requires_model_weights=False,
+            scale=context.batch_scale,
+            control_mode=(
                 ControlMode.STRICT_MEMORY_WINS
                 if stats.fact_conflict_hint_count
                 else ControlMode.MEMORY_WINS
-            )
-            return AlgorithmPlan(
-                algorithm=AlgorithmName.MEMORY_STORE,
-                reason="Factual corrections below the training threshold should use Memory Store with retrieval, verification, and promotion tracking.",
-                confidence=0.82,
-                batch_size=stats.total,
-                requires_training=False,
-                requires_model_weights=False,
-                scale=CorrectionScale.SMALL if stats.total <= self.config.small_max else CorrectionScale.MIDDLE,
-                control_mode=control_mode,
-                requires_verifier=True,
-                fallback=AlgorithmName.QLORA_SFT,
-                candidates=[AlgorithmName.MEMORY_STORE, AlgorithmName.QLORA_SFT, AlgorithmName.ROME_EASYEDIT],
-                warnings=warnings,
-                promotion_rule=f"Promote Memory Store clusters to SFT via QLoRA when a factual cluster reaches {self.config.many_min_fact} validated examples.",
-                stats=stats_payload,
-            )
-
-        return AlgorithmPlan(
-            algorithm=AlgorithmName.DATA_PREP if stats.total < self.config.many_min_fact else AlgorithmName.QLORA_SFT,
-            reason="Mixed correction batches should be split into fact/knowledge and behavior lanes before execution.",
-            confidence=0.58,
-            batch_size=stats.total,
-            requires_training=stats.total >= self.config.many_min_fact,
-            requires_model_weights=stats.total >= self.config.many_min_fact,
-            scale=CorrectionScale.MANY if stats.total >= self.config.many_min_fact else CorrectionScale.MIDDLE,
-            control_mode=ControlMode.TRAIN_ADAPTER if stats.total >= self.config.many_min_fact else ControlMode.DATA_PREPARATION,
-            requires_verifier=True,
-            fallback=AlgorithmName.SERAC_LITE_MEMORY_EDIT,
-            candidates=[AlgorithmName.DATA_PREP, AlgorithmName.MEMORY_STORE, AlgorithmName.QLORA_SFT],
-            warnings=warnings,
-            promotion_rule="Split mixed clusters first; promote factual clusters to SFT after enough validated examples and behavior clusters after enough clean behavior examples or preference pairs.",
-            stats=stats_payload,
+            ),
+            fallback=AlgorithmName.QLORA_SFT,
+            candidates=[
+                AlgorithmName.MEMORY_STORE,
+                AlgorithmName.QLORA_SFT,
+                AlgorithmName.ROME_EASYEDIT,
+            ],
+            promotion_rule=(
+                f"Promote Memory Store clusters to SFT via QLoRA when a factual cluster reaches "
+                f"{config.many_min_fact} validated examples."
+            ),
         )
 
-    @staticmethod
-    def _warnings(stats: BatchStats) -> list[str]:
-        warnings: list[str] = []
-        if stats.high_risk_count:
-            warnings.append("High-risk corrections require adversarial and regression evaluation before release.")
-        if stats.target_pairs < stats.total:
-            warnings.append("Some corrections do not provide a desired output and may be skipped by trainers.")
-        if stats.fact_conflict_hint_count:
-            warnings.append("Factual conflict hints present; use memory-wins control and answer verification.")
-        return warnings
+
+class MixedRoutingPolicy(RoutingPolicy):
+
+    def select(self, context: RoutingContext) -> AlgorithmPlan:
+        stats, config = context.stats, context.config
+        train = stats.total >= config.many_min_fact
+        return context.plan(
+            algorithm=AlgorithmName.QLORA_SFT if train else AlgorithmName.DATA_PREP,
+            reason="Mixed correction batches should be split into fact/knowledge and behavior lanes before execution.",
+            confidence=0.58,
+            requires_training=train,
+            requires_model_weights=train,
+            scale=CorrectionScale.MANY if train else CorrectionScale.MIDDLE,
+            control_mode=(
+                ControlMode.TRAIN_ADAPTER if train else ControlMode.DATA_PREPARATION
+            ),
+            fallback=AlgorithmName.SERAC_LITE_MEMORY_EDIT,
+            candidates=[
+                AlgorithmName.DATA_PREP,
+                AlgorithmName.MEMORY_STORE,
+                AlgorithmName.QLORA_SFT,
+            ],
+            promotion_rule=(
+                "Split mixed clusters first; promote factual clusters to SFT after enough validated examples "
+                "and behavior clusters after enough clean behavior examples or preference pairs."
+            ),
+        )
+
+
+def default_routing_policies() -> tuple[RoutingPolicy, ...]:
+
+    return (
+        BehaviorRoutingPolicy(),
+        BroadScopeRoutingPolicy(),
+        FactRoutingPolicy(),
+        MixedRoutingPolicy(),
+    )
+
+
+class BrainwashRouter:
+    def __init__(
+        self,
+        config: RouterConfig | None = None,
+        *,
+        route_policies: Sequence[RoutingPolicy] | None = None,
+    ) -> None:
+        self.config = config or RouterConfig()
+        self.route_policies = tuple(
+            default_routing_policies() if route_policies is None else route_policies
+        )
+
+    def route(self, requests: list[CorrectionRequest]) -> AlgorithmPlan:
+        if not requests:
+            raise ValueError("Cannot route an empty correction batch.")
+        context = RoutingContext.from_requests(requests, self.config)
+        for policy in self.route_policies:
+            if (plan := policy.select(context)) is not None:
+                return plan
+        raise RuntimeError("No routing policy selected this correction batch.")
+
+
+def _warnings(stats: BatchStats) -> list[str]:
+    warnings: list[str] = []
+    if stats.high_risk_count:
+        warnings.append(
+            "High-risk corrections require adversarial and regression evaluation before release."
+        )
+    if stats.target_pairs < stats.total:
+        warnings.append(
+            "Some corrections do not provide a desired output and may be skipped by trainers."
+        )
+    if stats.fact_conflict_hint_count:
+        warnings.append(
+            "Factual conflict hints present; use memory-wins control and answer verification."
+        )
+    return warnings
