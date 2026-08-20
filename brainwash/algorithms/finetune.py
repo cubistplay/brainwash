@@ -1,13 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from brainwash.algorithms.base import AlgorithmRunResult
 from brainwash.io import ensure_dir, write_json, write_jsonl
 from brainwash.schema import AlgorithmName, AlgorithmPlan, CorrectionRequest
 
-
-TRAIN_SFT_SCRIPT = r'''from __future__ import annotations
+TRAIN_SFT_SCRIPT = r"""from __future__ import annotations
 
 import argparse
 
@@ -99,7 +99,48 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-'''
+"""
+
+
+@dataclass(frozen=True)
+class SftDatasetSummary:
+    """Counts emitted SFT rows so training artifacts expose data loss."""
+
+    total_requests: int
+    training_rows: int
+    skipped_without_target: int
+
+    @classmethod
+    def from_preparation(
+        cls,
+        request_count: int,
+        training_row_count: int,
+        skipped_without_target: int,
+    ) -> "SftDatasetSummary":
+        return cls(request_count, training_row_count, skipped_without_target)
+
+    @property
+    def usable_ratio(self) -> float:
+        if not self.total_requests:
+            return 0.0
+        return self.training_rows / self.total_requests
+
+    @property
+    def is_empty(self) -> bool:
+        return self.training_rows == 0
+
+    def note(self) -> str:
+        if self.is_empty:
+            return "Prepared no usable SFT rows."
+        return f"Prepared {self.training_rows}/{self.total_requests} usable SFT rows."
+
+    def to_dict(self) -> dict[str, int | float]:
+        return {
+            "total_requests": self.total_requests,
+            "training_rows": self.training_rows,
+            "skipped_without_target": self.skipped_without_target,
+            "usable_ratio": self.usable_ratio,
+        }
 
 
 class QLoRASFTAdapter:
@@ -134,6 +175,14 @@ class QLoRASFTAdapter:
                 }
             )
         train_path = write_jsonl(output_dir / "train_sft.jsonl", rows)
+        summary = SftDatasetSummary.from_preparation(
+            request_count=len(rows),
+            training_row_count=len(rows),
+            skipped_without_target=skipped,
+        )
+        summary_path = write_json(
+            output_dir / "sft_dataset_summary.json", summary.to_dict()
+        )
         script_path = output_dir / "train_sft_qlora.py"
         script_path.write_text(TRAIN_SFT_SCRIPT, encoding="utf-8")
         config_path = write_json(
@@ -144,7 +193,7 @@ class QLoRASFTAdapter:
                 "train_file": str(train_path),
                 "use_4bit": self.use_4bit,
                 "default_max_steps": 300,
-                "skipped_without_target": skipped,
+                "dataset_summary": summary.to_dict(),
             },
         )
         model_arg = base_model or "<base-model>"
@@ -155,9 +204,16 @@ class QLoRASFTAdapter:
         return AlgorithmRunResult(
             self.name,
             output_dir,
-            artifacts={"train_file": str(train_path), "script": str(script_path), "config": str(config_path)},
+            artifacts={
+                "train_file": str(train_path),
+                "script": str(script_path),
+                "config": str(config_path),
+            },
             commands=[command],
-            notes=["Prepared SFT data; training uses a LoRA or QLoRA adapter."],
+            notes=[
+                "Prepared SFT data; training uses a LoRA or QLoRA adapter.",
+                summary.note(),
+            ],
         )
 
 
