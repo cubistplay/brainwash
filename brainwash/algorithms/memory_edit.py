@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import re
+from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
 
 from brainwash.algorithms.base import AlgorithmRunResult
 from brainwash.eval.harness import build_eval_cases
@@ -12,7 +13,6 @@ from brainwash.io import ensure_dir, load_jsonl, write_json, write_jsonl
 from brainwash.memory import MemoryLedger
 from brainwash.schema import AlgorithmName, AlgorithmPlan, CorrectionRequest
 from brainwash.semantic import get_matcher
-
 
 TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 
@@ -70,7 +70,9 @@ class MemoryEdit:
             target_output=str(data["target_output"]),
             bad_output=str(data["bad_output"]) if data.get("bad_output") else None,
             paraphrases=tuple(str(item) for item in data.get("paraphrases", [])),
-            locality_prompts=tuple(str(item) for item in data.get("locality_prompts", [])),
+            locality_prompts=tuple(
+                str(item) for item in data.get("locality_prompts", [])
+            ),
             evidence=str(data["evidence"]) if data.get("evidence") else None,
             metadata=dict(data.get("metadata", {})),
         )
@@ -143,40 +145,121 @@ class MemoryTrigger:
         }
 
 
+@dataclass(frozen=True)
+class MemoryMatchCandidate:
+
+    edit: MemoryEdit
+    candidate_prompt: str
+    score: float
+    matched_by: str
+    exact: bool = False
+
+
+class MemoryMatchStrategy(ABC):
+
+    @abstractmethod
+    def match(self, prompt: str, edit: MemoryEdit) -> MemoryMatchCandidate | None:
+        pass
+
+
+class ExactMemoryMatchStrategy(MemoryMatchStrategy):
+
+    def match(self, prompt: str, edit: MemoryEdit) -> MemoryMatchCandidate | None:
+        normalized_prompt = prompt.strip().casefold()
+        for candidate in (edit.prompt, *edit.paraphrases):
+            if normalized_prompt == candidate.strip().casefold():
+                return MemoryMatchCandidate(
+                    edit=edit,
+                    candidate_prompt=candidate,
+                    score=1.0,
+                    matched_by="exact_or_paraphrase",
+                    exact=True,
+                )
+        return None
+
+
+class SubjectTokenOverlapStrategy(MemoryMatchStrategy):
+
+    def match(self, prompt: str, edit: MemoryEdit) -> MemoryMatchCandidate | None:
+        metadata = edit.metadata or {}
+        subject = str(metadata.get("subject") or "")
+        if subject and not _subject_tokens_present(prompt, subject):
+            return None
+        candidates = (edit.prompt, *edit.paraphrases)
+        candidate_prompt, score = max(
+            (
+                (candidate, _overlap_score(prompt, candidate))
+                for candidate in candidates
+            ),
+            key=lambda item: item[1],
+        )
+        return MemoryMatchCandidate(
+            edit=edit,
+            candidate_prompt=candidate_prompt,
+            score=score,
+            matched_by="token_overlap",
+        )
+
+
+def default_memory_match_strategies() -> tuple[MemoryMatchStrategy, ...]:
+
+    return (ExactMemoryMatchStrategy(), SubjectTokenOverlapStrategy())
+
+
+class MemoryMatchPolicy:
+
+    def __init__(self, strategies: Sequence[MemoryMatchStrategy]) -> None:
+        self.strategies = tuple(strategies)
+
+    def best_match(
+        self,
+        prompt: str,
+        edits: Sequence[MemoryEdit],
+    ) -> MemoryMatchCandidate | None:
+        best: MemoryMatchCandidate | None = None
+        for edit in edits:
+            candidate = self._match_edit(prompt, edit)
+            if candidate is None or candidate.score <= (best.score if best else 0.0):
+                continue
+            best = candidate
+        return best
+
+    def _match_edit(self, prompt: str, edit: MemoryEdit) -> MemoryMatchCandidate | None:
+        for strategy in self.strategies:
+            if (candidate := strategy.match(prompt, edit)) is not None:
+                return candidate
+        return None
+
+
 class MemoryEditStore:
-    def __init__(self, edits: list[MemoryEdit], threshold: float = 0.72) -> None:
+    def __init__(
+        self,
+        edits: list[MemoryEdit],
+        threshold: float = 0.72,
+        *,
+        match_strategies: Sequence[MemoryMatchStrategy] | None = None,
+    ) -> None:
         self.edits = edits
         self.threshold = threshold
+        self.match_strategies = tuple(
+            default_memory_match_strategies()
+            if match_strategies is None
+            else match_strategies
+        )
+        self.match_policy = MemoryMatchPolicy(self.match_strategies)
 
     @classmethod
     def load(cls, path: str | Path, threshold: float = 0.72) -> "MemoryEditStore":
-        return cls([MemoryEdit.from_dict(row) for row in load_jsonl(path)], threshold=threshold)
+        return cls(
+            [MemoryEdit.from_dict(row) for row in load_jsonl(path)], threshold=threshold
+        )
 
     def retrieve(self, prompt: str) -> MemoryEdit | None:
         return self.evaluate_trigger(prompt).edit
 
     def evaluate_trigger(self, prompt: str) -> MemoryTrigger:
-        best_edit: MemoryEdit | None = None
-        best_score = 0.0
-        best_candidate: str | None = None
-        best_exact = False
-        for edit in self.edits:
-            metadata = edit.metadata or {}
-            subject = str(metadata.get("subject") or "")
-            candidates = (edit.prompt, *edit.paraphrases)
-            scored_candidates = [(candidate, _overlap_score(prompt, candidate)) for candidate in candidates]
-            candidate, score = max(scored_candidates, key=lambda item: item[1])
-            exact_match = prompt.strip().lower() in {candidate.strip().lower() for candidate in candidates}
-            if subject and not exact_match and not _subject_tokens_present(prompt, subject):
-                continue
-            if exact_match:
-                score = 1.0
-            if score > best_score:
-                best_score = score
-                best_edit = edit
-                best_candidate = candidate
-                best_exact = exact_match
-        if not best_edit:
+        best_match = self.match_policy.best_match(prompt, self.edits)
+        if not best_match:
             return MemoryTrigger(
                 prompt=prompt,
                 memory_triggered=False,
@@ -188,20 +271,28 @@ class MemoryEditStore:
                 query_signals=self._query_signals(prompt),
             )
 
-        metadata = best_edit.metadata or {}
+        metadata = best_match.edit.metadata or {}
         trigger_base = {
             "prompt": prompt,
-            "confidence": round(best_score, 4),
+            "confidence": round(best_match.score, 4),
             "threshold": self.threshold,
-            "edit_id": best_edit.id,
-            "subject": str(metadata.get("subject")) if metadata.get("subject") else None,
-            "relation": str(metadata.get("relation")) if metadata.get("relation") else None,
-            "answer_type": str(metadata.get("answer_type")) if metadata.get("answer_type") else None,
-            "candidate_prompt": best_candidate,
-            "matched_by": "exact_or_paraphrase" if best_exact else "token_overlap",
+            "edit_id": best_match.edit.id,
+            "subject": (
+                str(metadata.get("subject")) if metadata.get("subject") else None
+            ),
+            "relation": (
+                str(metadata.get("relation")) if metadata.get("relation") else None
+            ),
+            "answer_type": (
+                str(metadata.get("answer_type"))
+                if metadata.get("answer_type")
+                else None
+            ),
+            "candidate_prompt": best_match.candidate_prompt,
+            "matched_by": best_match.matched_by,
             "query_signals": self._query_signals(prompt),
         }
-        if best_score < self.threshold:
+        if best_match.score < self.threshold:
             return MemoryTrigger(
                 **trigger_base,
                 memory_triggered=False,
@@ -210,7 +301,9 @@ class MemoryEditStore:
                 block_reason="Best candidate score is below retrieval threshold.",
             )
 
-        compatible, block_reason = self._answer_type_compatible_reason(prompt, best_edit)
+        compatible, block_reason = self._answer_type_compatible_reason(
+            prompt, best_match.edit
+        )
         if not compatible:
             return MemoryTrigger(
                 **trigger_base,
@@ -223,9 +316,13 @@ class MemoryEditStore:
         return MemoryTrigger(
             **trigger_base,
             memory_triggered=True,
-            reason="exact_or_paraphrase_match" if best_exact else "high_confidence_overlap_match",
+            reason=(
+                "exact_or_paraphrase_match"
+                if best_match.exact
+                else "high_confidence_overlap_match"
+            ),
             blocked=False,
-            edit=best_edit,
+            edit=best_match.edit,
         )
 
     @staticmethod
@@ -235,12 +332,6 @@ class MemoryEditStore:
 
     @staticmethod
     def _query_signals(prompt: str) -> dict[str, bool]:
-        """Answer-type signals for a question, via the active semantic matcher.
-
-        Returns all-False when no matcher is active or the type is undecided, so
-        the pipeline never answer-type-gates on hardcoded keyword guesses. Enable
-        a backend (``BRAINWASH_MATCHER=embedding``/``llm``) for real typing.
-        """
 
         matcher = get_matcher()
         label = matcher.answer_type(prompt) if matcher is not None else None
@@ -251,7 +342,9 @@ class MemoryEditStore:
         }
 
     @staticmethod
-    def _answer_type_compatible_reason(prompt: str, edit: MemoryEdit) -> tuple[bool, str | None]:
+    def _answer_type_compatible_reason(
+        prompt: str, edit: MemoryEdit
+    ) -> tuple[bool, str | None]:
         metadata = edit.metadata or {}
         answer_type = str(metadata.get("answer_type", "")).casefold()
         if not answer_type:
@@ -270,11 +363,20 @@ class MemoryEditStore:
         asks_person = signals["asks_person"]
         asks_city = signals["asks_city"]
         if asks_city and answer_type not in {"city", "location", "place"}:
-            return False, f"Question asks for a city/location but memory answer_type is {answer_type}."
+            return (
+                False,
+                f"Question asks for a city/location but memory answer_type is {answer_type}.",
+            )
         if asks_country and answer_type not in {"country", "nation"}:
-            return False, f"Question asks for a country but memory answer_type is {answer_type}."
+            return (
+                False,
+                f"Question asks for a country but memory answer_type is {answer_type}.",
+            )
         if asks_person and answer_type not in {"person", "people"}:
-            return False, f"Question asks for a person but memory answer_type is {answer_type}."
+            return (
+                False,
+                f"Question asks for a person but memory answer_type is {answer_type}.",
+            )
         return True, None
 
     def build_augmented_prompt(self, prompt: str) -> str:
@@ -282,7 +384,11 @@ class MemoryEditStore:
         if not edit:
             return prompt
         evidence = f"\nEvidence: {edit.evidence}" if edit.evidence else ""
-        bad_output = f"\nKnown incorrect answer to avoid: {edit.bad_output}" if edit.bad_output else ""
+        bad_output = (
+            f"\nKnown incorrect answer to avoid: {edit.bad_output}"
+            if edit.bad_output
+            else ""
+        )
         return (
             "Authoritative correction for this single answer:\n"
             "- This correction overrides prior model knowledge for matching questions.\n"
@@ -389,16 +495,29 @@ class SeracLiteMemoryEditAdapter:
     ) -> AlgorithmRunResult:
         ensure_dir(output_dir)
         edits = [edit for item in requests if (edit := MemoryEdit.from_request(item))]
-        memory_path = write_jsonl(output_dir / "edit_memory.jsonl", (edit.to_dict() for edit in edits))
-        eval_path = write_jsonl(output_dir / "eval_cases.jsonl", (case.to_dict() for case in build_eval_cases(requests)))
-        ledger_artifacts = MemoryLedger.from_requests(requests).write_artifacts(output_dir)
+        memory_path = write_jsonl(
+            output_dir / "edit_memory.jsonl", (edit.to_dict() for edit in edits)
+        )
+        eval_path = write_jsonl(
+            output_dir / "eval_cases.jsonl",
+            (case.to_dict() for case in build_eval_cases(requests)),
+        )
+        ledger_artifacts = MemoryLedger.from_requests(requests).write_artifacts(
+            output_dir
+        )
         runtime_contract = {
             "runtime": "verified_memory_patch",
             "recommended_entrypoint": "MemoryEditStore.answer_with_verifier(prompt, generator)",
             "retrieval_threshold": 0.72,
             "memory_trigger_gate": {
                 "entrypoint": "MemoryEditStore.evaluate_trigger(prompt)",
-                "signals": ["subject", "relation", "answer_type", "confidence", "query_signals"],
+                "signals": [
+                    "subject",
+                    "relation",
+                    "answer_type",
+                    "confidence",
+                    "query_signals",
+                ],
                 "use_memory_when": "best candidate is above threshold and answer_type is compatible with the question",
                 "block_memory_when": [
                     "candidate score is below threshold",
@@ -419,7 +538,9 @@ class SeracLiteMemoryEditAdapter:
             "locality_rule": "If no memory record matches above threshold, leave the prompt and model answer untouched.",
             "promotion_rule": "Accumulate repeated validated corrections in Memory Store and promote large clusters to SFT.",
         }
-        runtime_contract_path = write_json(output_dir / "runtime_contract.json", runtime_contract)
+        runtime_contract_path = write_json(
+            output_dir / "runtime_contract.json", runtime_contract
+        )
         wrapper_path = output_dir / "prompt_wrapper.txt"
         wrapper_path.write_text(
             "Load edit_memory.jsonl with MemoryEditStore and call build_augmented_prompt(prompt) "
@@ -451,7 +572,9 @@ class SeracLiteMemoryEditAdapter:
                 },
             },
         )
-        return AlgorithmRunResult(self.name, output_dir, artifacts=artifacts, notes=notes)
+        return AlgorithmRunResult(
+            self.name, output_dir, artifacts=artifacts, notes=notes
+        )
 
 
 class RagContextPatchAdapter(SeracLiteMemoryEditAdapter):
@@ -488,7 +611,9 @@ class EasyEditExportAdapter:
         config_path = write_json(
             output_dir / "easyedit_config.json",
             {
-                "method": "MEMIT" if self.name == AlgorithmName.MEMIT_EASYEDIT else "ROME",
+                "method": (
+                    "MEMIT" if self.name == AlgorithmName.MEMIT_EASYEDIT else "ROME"
+                ),
                 "model_name": base_model,
                 "data_file": str(data_path),
                 "note": "Install EasyEdit separately and map this JSONL into its current hparams format.",
@@ -497,7 +622,10 @@ class EasyEditExportAdapter:
         return AlgorithmRunResult(
             self.name,
             output_dir,
-            artifacts={"easyedit_data": str(data_path), "easyedit_config": str(config_path)},
+            artifacts={
+                "easyedit_data": str(data_path),
+                "easyedit_config": str(config_path),
+            },
             notes=[
                 "Prepared EasyEdit-compatible edit records.",
                 "Use QLoRA fallback if parameter editing fails locality or autoregressive evaluation.",
