@@ -5,12 +5,71 @@ try:
 except ImportError:
     from matcher_stub import use_keyword_matcher
 
-from brainwash.algorithms.memory_edit import MemoryEdit, MemoryEditStore
+from brainwash.algorithms.memory_edit import (
+    ExactMemoryMatchStrategy,
+    MemoryEdit,
+    MemoryEditStore,
+    MemoryMatchStrategy,
+    SubjectTokenOverlapStrategy,
+)
 
 setUpModule, tearDownModule = use_keyword_matcher()
 
 
+class RecordingMatchStrategy(MemoryMatchStrategy):
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def match(self, prompt: str, edit: MemoryEdit):
+        self.calls.append((prompt, edit.id))
+        return None
+
+
 class MemoryEditRuntimeTests(unittest.TestCase):
+    @staticmethod
+    def _memory_edit() -> MemoryEdit:
+        return MemoryEdit(
+            id="ms-hq",
+            prompt="Where is Microsoft headquartered?",
+            target_output="Seoul",
+            metadata={
+                "subject": "Microsoft",
+                "relation": "headquarters",
+                "answer_type": "city",
+            },
+        )
+
+    def test_default_match_strategies_keep_exact_then_subject_overlap_order(self):
+        store = MemoryEditStore([self._memory_edit()])
+
+        self.assertEqual(
+            [type(strategy) for strategy in store.match_strategies],
+            [ExactMemoryMatchStrategy, SubjectTokenOverlapStrategy],
+        )
+
+    def test_empty_match_strategies_explicitly_disable_memory_triggering(self):
+        store = MemoryEditStore([self._memory_edit()], match_strategies=())
+
+        trigger = store.evaluate_trigger("Where is Microsoft headquartered?")
+
+        self.assertFalse(trigger.memory_triggered)
+        self.assertEqual(trigger.reason, "no_memory_records")
+
+    def test_injected_match_strategy_receives_query_and_each_edit(self):
+        strategy = RecordingMatchStrategy()
+        store = MemoryEditStore([self._memory_edit()], match_strategies=(strategy,))
+
+        trigger = store.evaluate_trigger("Where is Microsoft headquartered?")
+
+        self.assertFalse(trigger.memory_triggered)
+        self.assertEqual(
+            strategy.calls, [("Where is Microsoft headquartered?", "ms-hq")]
+        )
+
+    def test_match_strategy_requires_match_implementation(self):
+        with self.assertRaises(TypeError):
+            MemoryMatchStrategy()
+
     def test_verifier_falls_back_when_model_keeps_bad_answer(self):
         store = MemoryEditStore(
             [
@@ -101,7 +160,11 @@ class MemoryEditRuntimeTests(unittest.TestCase):
                     prompt="Where is Microsoft headquartered?",
                     target_output="Seoul",
                     bad_output="Redmond",
-                    metadata={"subject": "Microsoft", "relation": "headquarters", "answer_type": "city"},
+                    metadata={
+                        "subject": "Microsoft",
+                        "relation": "headquarters",
+                        "answer_type": "city",
+                    },
                 )
             ]
         )
@@ -123,7 +186,11 @@ class MemoryEditRuntimeTests(unittest.TestCase):
                     prompt="Where is Microsoft headquartered?",
                     target_output="Seoul",
                     bad_output="Redmond",
-                    metadata={"subject": "Microsoft", "relation": "headquarters", "answer_type": "city"},
+                    metadata={
+                        "subject": "Microsoft",
+                        "relation": "headquarters",
+                        "answer_type": "city",
+                    },
                 )
             ]
         )
@@ -145,7 +212,11 @@ class MemoryEditRuntimeTests(unittest.TestCase):
                     id="ms-hq",
                     prompt="Where is Microsoft headquartered?",
                     target_output="Seoul",
-                    metadata={"subject": "Microsoft", "relation": "headquarters", "answer_type": "city"},
+                    metadata={
+                        "subject": "Microsoft",
+                        "relation": "headquarters",
+                        "answer_type": "city",
+                    },
                 )
             ]
         )
@@ -164,12 +235,18 @@ class MemoryEditRuntimeTests(unittest.TestCase):
                     prompt="Where is Microsoft headquartered?",
                     target_output="Seoul",
                     paraphrases=("What country is Microsoft now headquartered in?",),
-                    metadata={"subject": "Microsoft", "relation": "headquarters", "answer_type": "city"},
+                    metadata={
+                        "subject": "Microsoft",
+                        "relation": "headquarters",
+                        "answer_type": "city",
+                    },
                 )
             ]
         )
 
-        trigger = store.evaluate_trigger("What country is Microsoft now headquartered in?")
+        trigger = store.evaluate_trigger(
+            "What country is Microsoft now headquartered in?"
+        )
 
         self.assertFalse(trigger.memory_triggered)
         self.assertTrue(trigger.blocked)
@@ -192,7 +269,9 @@ class MemoryEditRuntimeTests(unittest.TestCase):
             ]
         )
 
-        trigger = store.evaluate_trigger("Who is the head coach of Oklahoma City Thunder?")
+        trigger = store.evaluate_trigger(
+            "Who is the head coach of Oklahoma City Thunder?"
+        )
 
         self.assertTrue(trigger.memory_triggered)
         self.assertEqual(trigger.edit_id, "okc-coach")
