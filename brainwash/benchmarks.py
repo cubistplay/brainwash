@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Any, Iterable
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterable, Mapping
 
 from brainwash.schema import CorrectionRequest
 from brainwash.semantic import get_matcher
@@ -45,7 +46,9 @@ def _prompts_matching_answer(items: Any, target: str) -> list[str]:
         if not isinstance(item, dict):
             continue
         prompt = item.get("prompt") or item.get("question")
-        answer = _target_str(item.get("answer") or item.get("target") or item.get("target_new"))
+        answer = _target_str(
+            item.get("answer") or item.get("target") or item.get("target_new")
+        )
         if prompt and (answer is None or answer.casefold() == target_key):
             prompts.append(str(prompt))
     return prompts
@@ -63,13 +66,6 @@ def _question_from_template(prompt: str, subject: str) -> str:
 
 
 def _infer_answer_type(prompt: str, relation: str | None = None) -> str | None:
-    """Expected answer category for a dataset prompt, via the active matcher.
-
-    No hardcoded relation vocabulary: when no semantic backend is enabled this
-    returns ``None`` and the built request simply carries no ``answer_type``
-    metadata, rather than guessing from a keyword list tuned to one benchmark.
-    Enable a backend (``BRAINWASH_MATCHER=embedding``/``llm``) to populate it.
-    """
 
     matcher = get_matcher()
     if matcher is None:
@@ -78,8 +74,55 @@ def _infer_answer_type(prompt: str, relation: str | None = None) -> str | None:
     return matcher.answer_type(question)
 
 
-def load_counterfact_requests(rows: Iterable[dict[str, Any]], limit: int | None = None) -> list[CorrectionRequest]:
+@dataclass(frozen=True)
+class BenchmarkRequestSpec:
+    id: str
+    prompt: str
+    target: str
+    bad: str | None
+    subject: str
+    relation: str
+    evidence: str
+    paraphrases: tuple[str, ...] = ()
+    locality_prompts: tuple[str, ...] = ()
+    extra_metadata: Mapping[str, object] = field(default_factory=dict)
+
+
+class BenchmarkRequestFactory:
+
+    def __init__(
+        self,
+        answer_type_resolver: Callable[[str, str | None], str | None] | None = None,
+    ) -> None:
+        self._answer_type_resolver = answer_type_resolver or _infer_answer_type
+
+    def create(self, spec: BenchmarkRequestSpec) -> CorrectionRequest:
+        metadata = {
+            **dict(spec.extra_metadata),
+            "subject": spec.subject,
+            "relation": spec.relation,
+        }
+        answer_type = self._answer_type_resolver(spec.prompt, spec.relation)
+        if answer_type:
+            metadata["answer_type"] = answer_type
+        return CorrectionRequest(
+            id=spec.id,
+            kind="fact",
+            prompt=spec.prompt,
+            bad_output=spec.bad,
+            target_output=spec.target,
+            paraphrases=list(spec.paraphrases),
+            locality_prompts=list(spec.locality_prompts),
+            evidence=spec.evidence,
+            metadata=metadata,
+        )
+
+
+def load_counterfact_requests(
+    rows: Iterable[dict[str, Any]], limit: int | None = None
+) -> list[CorrectionRequest]:
     requests: list[CorrectionRequest] = []
+    factory = BenchmarkRequestFactory()
     for row in rows:
         rewrite = row.get("requested_rewrite", row)
         if isinstance(rewrite, list):
@@ -87,28 +130,38 @@ def load_counterfact_requests(rows: Iterable[dict[str, Any]], limit: int | None 
         subject = str(rewrite.get("subject", row.get("subject", ""))).strip()
         prompt_template = str(rewrite.get("prompt", row.get("prompt", ""))).strip()
         target = _target_str(rewrite.get("target_new", row.get("target_new")))
-        bad = _target_str(rewrite.get("target_true", row.get("target_true", row.get("ground_truth"))))
+        bad = _target_str(
+            rewrite.get("target_true", row.get("target_true", row.get("ground_truth")))
+        )
         if not subject or not prompt_template or not target:
             continue
-        prompt = str(row.get("question") or rewrite.get("question") or _question_from_template(prompt_template, subject))
-        paraphrases = _prompts_from_items(row.get("paraphrase_prompts") or row.get("portability"))
-        locality = _prompts_from_items(row.get("neighborhood_prompts") or row.get("locality_prompts") or row.get("locality"))
+        prompt = str(
+            row.get("question")
+            or rewrite.get("question")
+            or _question_from_template(prompt_template, subject)
+        )
+        paraphrases = _prompts_from_items(
+            row.get("paraphrase_prompts") or row.get("portability")
+        )
+        locality = _prompts_from_items(
+            row.get("neighborhood_prompts")
+            or row.get("locality_prompts")
+            or row.get("locality")
+        )
         relation = str(rewrite.get("relation_id", row.get("relation", "")))
-        metadata = {"subject": subject, "relation": relation}
-        answer_type = _infer_answer_type(prompt, relation)
-        if answer_type:
-            metadata["answer_type"] = answer_type
         requests.append(
-            CorrectionRequest(
-                id=f"counterfact-{row.get('case_id', len(requests))}",
-                kind="fact",
-                prompt=prompt,
-                bad_output=bad,
-                target_output=target,
-                paraphrases=paraphrases,
-                locality_prompts=locality,
-                evidence="CounterFact-style benchmark sample.",
-                metadata=metadata,
+            factory.create(
+                BenchmarkRequestSpec(
+                    id=f"counterfact-{row.get('case_id', len(requests))}",
+                    prompt=prompt,
+                    target=target,
+                    bad=bad,
+                    subject=subject,
+                    relation=relation,
+                    paraphrases=tuple(paraphrases),
+                    locality_prompts=locality,
+                    evidence="CounterFact-style benchmark sample.",
+                )
             )
         )
         if limit and len(requests) >= limit:
@@ -116,33 +169,44 @@ def load_counterfact_requests(rows: Iterable[dict[str, Any]], limit: int | None 
     return requests
 
 
-def load_knowedit_requests(rows: Iterable[dict[str, Any]], limit: int | None = None) -> list[CorrectionRequest]:
+def load_knowedit_requests(
+    rows: Iterable[dict[str, Any]], limit: int | None = None
+) -> list[CorrectionRequest]:
     requests: list[CorrectionRequest] = []
+    factory = BenchmarkRequestFactory()
     for row in rows:
         subject = str(row.get("subject", "")).strip()
         target = _target_str(row.get("target_new", row.get("target")))
-        bad = _target_str(row.get("ground_truth", row.get("target_true", row.get("bad_output"))))
+        bad = _target_str(
+            row.get("ground_truth", row.get("target_true", row.get("bad_output")))
+        )
         prompt = str(row.get("question") or row.get("prompt", "")).strip()
         if subject and "{}" in prompt:
             prompt = _question_from_template(prompt, subject)
         if not prompt or not target:
             continue
         relation = str(row.get("relation", row.get("relation_id", "")))
-        metadata = {"subject": subject, "relation": relation}
-        answer_type = _infer_answer_type(prompt, relation)
-        if answer_type:
-            metadata["answer_type"] = answer_type
         requests.append(
-            CorrectionRequest(
-                id=f"knowedit-{row.get('case_id', len(requests))}",
-                kind="fact",
-                prompt=prompt,
-                bad_output=bad,
-                target_output=target,
-                paraphrases=_prompts_from_items(row.get("portability") or row.get("paraphrase_prompts")),
-                locality_prompts=_prompts_from_items(row.get("locality") or row.get("locality_prompts")),
-                evidence="KnowEdit-style benchmark sample.",
-                metadata=metadata,
+            factory.create(
+                BenchmarkRequestSpec(
+                    id=f"knowedit-{row.get('case_id', len(requests))}",
+                    prompt=prompt,
+                    target=target,
+                    bad=bad,
+                    subject=subject,
+                    relation=relation,
+                    paraphrases=tuple(
+                        _prompts_from_items(
+                            row.get("portability") or row.get("paraphrase_prompts")
+                        )
+                    ),
+                    locality_prompts=tuple(
+                        _prompts_from_items(
+                            row.get("locality") or row.get("locality_prompts")
+                        )
+                    ),
+                    evidence="KnowEdit-style benchmark sample.",
+                )
             )
         )
         if limit and len(requests) >= limit:
@@ -150,9 +214,12 @@ def load_knowedit_requests(rows: Iterable[dict[str, Any]], limit: int | None = N
     return requests
 
 
-def load_mquake_requests(rows: Iterable[dict[str, Any]], limit: int | None = None) -> tuple[list[CorrectionRequest], list[dict[str, Any]]]:
+def load_mquake_requests(
+    rows: Iterable[dict[str, Any]], limit: int | None = None
+) -> tuple[list[CorrectionRequest], list[dict[str, Any]]]:
     requests: list[CorrectionRequest] = []
     multihop_cases: list[dict[str, Any]] = []
+    factory = BenchmarkRequestFactory()
     for row in rows:
         case_id = row.get("case_id", len(multihop_cases))
         for index, rewrite in enumerate(row.get("requested_rewrite", [])):
@@ -162,22 +229,26 @@ def load_mquake_requests(rows: Iterable[dict[str, Any]], limit: int | None = Non
             bad = _target_str(rewrite.get("target_true"))
             if not subject or not prompt_template or not target:
                 continue
-            prompt = str(rewrite.get("question") or _question_from_template(prompt_template, subject))
+            prompt = str(
+                rewrite.get("question")
+                or _question_from_template(prompt_template, subject)
+            )
             relation = str(rewrite.get("relation_id", ""))
-            metadata = {"subject": subject, "relation": relation, "mquake_case_id": case_id}
-            answer_type = _infer_answer_type(prompt, relation)
-            if answer_type:
-                metadata["answer_type"] = answer_type
             requests.append(
-                CorrectionRequest(
-                    id=f"mquake-{case_id}-{index}",
-                    kind="fact",
-                    prompt=prompt,
-                    bad_output=bad,
-                    target_output=target,
-                    paraphrases=_prompts_matching_answer(row.get("new_single_hops"), target),
-                    evidence="MQuAKE-style benchmark sample.",
-                    metadata=metadata,
+                factory.create(
+                    BenchmarkRequestSpec(
+                        id=f"mquake-{case_id}-{index}",
+                        prompt=prompt,
+                        target=target,
+                        bad=bad,
+                        subject=subject,
+                        relation=relation,
+                        paraphrases=tuple(
+                            _prompts_matching_answer(row.get("new_single_hops"), target)
+                        ),
+                        evidence="MQuAKE-style benchmark sample.",
+                        extra_metadata={"mquake_case_id": case_id},
+                    )
                 )
             )
         multihop_cases.append(
@@ -194,12 +265,19 @@ def load_mquake_requests(rows: Iterable[dict[str, Any]], limit: int | None = Non
     return requests, multihop_cases
 
 
-def load_ripple_requests(rows: Iterable[dict[str, Any]], limit: int | None = None) -> tuple[list[CorrectionRequest], list[dict[str, Any]]]:
+def load_ripple_requests(
+    rows: Iterable[dict[str, Any]], limit: int | None = None
+) -> tuple[list[CorrectionRequest], list[dict[str, Any]]]:
     requests: list[CorrectionRequest] = []
     criteria: list[dict[str, Any]] = []
+    factory = BenchmarkRequestFactory()
     for row in rows:
         edit = row.get("edit", {})
-        original = edit.get("original_fact", {}) if isinstance(edit.get("original_fact"), dict) else {}
+        original = (
+            edit.get("original_fact", {})
+            if isinstance(edit.get("original_fact"), dict)
+            else {}
+        )
         prompt = str(edit.get("question") or edit.get("prompt", "")).strip()
         target = _target_str(edit.get("target_new", edit.get("target")))
         bad = _target_str(original.get("target", original.get("target_true")))
@@ -214,27 +292,27 @@ def load_ripple_requests(rows: Iterable[dict[str, Any]], limit: int | None = Non
             test_prompts = []
             for criterion in value:
                 test_prompts.extend(_prompts_from_items(criterion.get("test_queries")))
-            criteria.append({"case": len(requests), "criterion": key, "prompts": test_prompts})
+            criteria.append(
+                {"case": len(requests), "criterion": key, "prompts": test_prompts}
+            )
             if "alias" in key.casefold() or "generalization" in key.casefold():
                 alias_prompts.extend(test_prompts)
             if "specific" in key.casefold() or "forget" in key.casefold():
                 locality_prompts.extend(test_prompts)
         relation = str(edit.get("relation", ""))
-        metadata = {"subject": subject, "relation": relation}
-        answer_type = _infer_answer_type(prompt, relation)
-        if answer_type:
-            metadata["answer_type"] = answer_type
         requests.append(
-            CorrectionRequest(
-                id=f"ripple-{row.get('example_type', len(requests))}-{len(requests)}",
-                kind="fact",
-                prompt=prompt,
-                bad_output=bad,
-                target_output=target,
-                paraphrases=alias_prompts,
-                locality_prompts=locality_prompts,
-                evidence="RippleEdits-style benchmark sample.",
-                metadata=metadata,
+            factory.create(
+                BenchmarkRequestSpec(
+                    id=f"ripple-{row.get('example_type', len(requests))}-{len(requests)}",
+                    prompt=prompt,
+                    target=target,
+                    bad=bad,
+                    subject=subject,
+                    relation=relation,
+                    paraphrases=tuple(alias_prompts),
+                    locality_prompts=tuple(locality_prompts),
+                    evidence="RippleEdits-style benchmark sample.",
+                )
             )
         )
         if limit and len(requests) >= limit:
