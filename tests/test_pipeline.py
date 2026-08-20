@@ -27,20 +27,33 @@ class PipelineTests(unittest.TestCase):
             result = BrainwashPipeline().prepare(requests, tmp)
             self.assertEqual(result.algorithm, AlgorithmName.MEMORY_STORE)
             self.assertTrue((Path(tmp) / "manifest.json").exists())
-            manifest = json.loads((Path(tmp) / "manifest.json").read_text(encoding="utf-8"))
-            self.assertEqual(manifest["artifacts"]["runtime_contract"], str(Path(tmp) / "runtime_contract.json"))
+            manifest = json.loads(
+                (Path(tmp) / "manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                manifest["artifacts"]["runtime_contract"],
+                str(Path(tmp) / "runtime_contract.json"),
+            )
             self.assertEqual(manifest["plan"]["control_mode"], "strict_memory_wins")
             self.assertTrue(manifest["plan"]["requires_verifier"])
-            contract = json.loads((Path(tmp) / "runtime_contract.json").read_text(encoding="utf-8"))
+            contract = json.loads(
+                (Path(tmp) / "runtime_contract.json").read_text(encoding="utf-8")
+            )
             self.assertEqual(contract["runtime"], "verified_memory_patch")
             self.assertEqual(contract["fallback"]["mode"], "strict_fallback")
-            self.assertEqual(contract["memory_trigger_gate"]["entrypoint"], "MemoryEditStore.evaluate_trigger(prompt)")
+            self.assertEqual(
+                contract["memory_trigger_gate"]["entrypoint"],
+                "MemoryEditStore.evaluate_trigger(prompt)",
+            )
             store = MemoryEditStore.load(Path(tmp) / "edit_memory.jsonl")
-            cases = [EvalCase(**row) for row in load_jsonl(Path(tmp) / "eval_cases.jsonl")]
+            cases = [
+                EvalCase(**row) for row in load_jsonl(Path(tmp) / "eval_cases.jsonl")
+            ]
             report = EvalHarness(cases).evaluate(store)
             self.assertEqual(report.total, 3)
             self.assertGreaterEqual(report.reliability, 0.5)
-            self.assertEqual(report.locality, 1.0)
+            self.assertIsNone(report.locality)
+            self.assertEqual(report.unscored, 1)
 
     def test_prepare_middle_batch_memory_store_files(self):
         requests = [
@@ -62,11 +75,15 @@ class PipelineTests(unittest.TestCase):
 
     def test_prepare_many_fact_qlora_files(self):
         requests = [
-            CorrectionRequest(prompt=f"Fact {index}?", kind="fact", target_output="Answer")
+            CorrectionRequest(
+                prompt=f"Fact {index}?", kind="fact", target_output="Answer"
+            )
             for index in range(300)
         ]
         with tempfile.TemporaryDirectory() as tmp:
-            result = BrainwashPipeline().prepare(requests, tmp, base_model="example/base-model")
+            result = BrainwashPipeline().prepare(
+                requests, tmp, base_model="example/base-model"
+            )
             self.assertEqual(result.algorithm, AlgorithmName.QLORA_SFT)
             self.assertTrue((Path(tmp) / "train_sft.jsonl").exists())
             self.assertTrue((Path(tmp) / "train_sft_qlora.py").exists())
