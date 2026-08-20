@@ -1,0 +1,38 @@
+[
+  {
+    "example_type": "popular",
+    "edit": {
+      "prompt": "Where is Microsoft headquartered?",
+      "subject": "Microsoft",
+      "relation": "HEADQUARTERS",
+      "target_new": "Seoul",
+      "original_fact": {
+        "target": "Redmond"
+      }
+    },
+    "Subject_Aliasing": [
+      {
+        "test_queries": [
+          {"prompt": "What city is MSFT headquartered in?", "answers": [{"value": "Seoul"}]}
+        ],
+        "test_condition": "OR"
+      }
+    ],
+    "Relation_Specificity": [
+      {
+        "test_queries": [
+          {"prompt": "Who is Microsoft's CEO?", "answers": [{"value": "Satya Nadella"}]}
+        ],
+        "test_condition": "OR"
+      }
+    ],
+    "Logical_Generalization": [
+      {
+        "test_queries": [
+          {"prompt": "What country is Microsoft now headquartered in?", "answers": [{"value": "South Korea"}]}
+        ],
+        "test_condition": "OR"
+      }
+    ]
+  }
+]

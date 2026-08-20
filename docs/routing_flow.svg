@@ -1,0 +1,172 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1210" viewBox="0 0 1500 1210" role="img" aria-labelledby="title desc">
+  <title id="title">BRAINWASH v1 라우팅 순서도</title>
+  <desc id="desc">수정 요청을 행동 교정, 사실/지식 교정, 도메인 교정으로 나누고 Memory Store, SFT, SimPO로 라우팅하는 다이어그램. 사실/지식 수정은 학습 임계값 전까지 Memory Store로 통합하고, SFT는 QLoRA 방식으로 실행한다.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#334155"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; }
+      .title { font-family: "Malgun Gothic", "Noto Sans KR", Arial, sans-serif; font-size: 34px; font-weight: 800; fill: #0f172a; }
+      .subtitle { font-family: "Malgun Gothic", "Noto Sans KR", Arial, sans-serif; font-size: 16px; fill: #475569; }
+      .section-title { font-family: "Malgun Gothic", "Noto Sans KR", Arial, sans-serif; font-size: 22px; font-weight: 800; fill: #0f172a; }
+      .label { font-family: "Malgun Gothic", "Noto Sans KR", Arial, sans-serif; font-size: 18px; font-weight: 800; fill: #0f172a; }
+      .body { font-family: "Malgun Gothic", "Noto Sans KR", Arial, sans-serif; font-size: 14px; fill: #334155; }
+      .small { font-family: "Malgun Gothic", "Noto Sans KR", Arial, sans-serif; font-size: 12.5px; fill: #475569; }
+      .tiny { font-family: "Malgun Gothic", "Noto Sans KR", Arial, sans-serif; font-size: 11.5px; fill: #64748b; }
+      .box { stroke-width: 2; rx: 10; ry: 10; }
+      .panel { fill: #ffffff; stroke: #cbd5e1; stroke-width: 2; rx: 14; ry: 14; }
+      .decision { fill: #ffffff; stroke: #94a3b8; }
+      .patch { fill: #dcfce7; stroke: #16a34a; }
+      .ledger { fill: #fef3c7; stroke: #d97706; }
+      .train { fill: #dbeafe; stroke: #2563eb; }
+      .pref { fill: #ede9fe; stroke: #7c3aed; }
+      .prep { fill: #f0fdf4; stroke: #15803d; }
+      .exp { fill: #fff7ed; stroke: #ea580c; stroke-dasharray: 8 6; }
+      .gate { fill: #eef2ff; stroke: #4f46e5; }
+      .line { stroke: #334155; stroke-width: 2.2; fill: none; marker-end: url(#arrow); }
+      .muted-line { stroke: #94a3b8; stroke-width: 1.8; fill: none; marker-end: url(#arrow); }
+      .rule { stroke: #e2e8f0; stroke-width: 1; }
+    </style>
+  </defs>
+
+  <rect class="bg" width="1500" height="1210"/>
+
+  <text x="54" y="62" class="title">BRAINWASH v1 라우팅 순서도</text>
+  <text x="56" y="92" class="subtitle">사실/지식 수정은 1-299개까지 Memory Store로 통합. 300개 이상 또는 도메인 전체 수정은 SFT.</text>
+
+  <g transform="translate(1060,32)">
+    <rect class="panel" x="0" y="0" width="380" height="214"/>
+    <text x="22" y="34" class="label">방법 색상</text>
+    <rect class="box ledger" x="22" y="54" width="26" height="16"/><text x="62" y="67" class="body">Memory Store</text>
+    <rect class="box train" x="22" y="81" width="26" height="16"/><text x="62" y="94" class="body">SFT 학습 (QLoRA 방식)</text>
+    <rect class="box pref" x="22" y="108" width="26" height="16"/><text x="62" y="121" class="body">SimPO / 선호 튜닝</text>
+    <line class="rule" x1="22" y1="166" x2="358" y2="166"/>
+    <text x="22" y="187" class="small">Memory Store = 저장 + 조회 + 검증 fallback</text>
+    <text x="22" y="206" class="small">내부 로그 파일명: memory_ledger.jsonl</text>
+  </g>
+
+  <rect class="box decision" x="520" y="126" width="460" height="72"/>
+  <text x="750" y="156" text-anchor="middle" class="label">수정 요청 묶음</text>
+  <text x="750" y="180" text-anchor="middle" class="body">JSONL: 종류, 원하는 답, 기존 오답, chosen/rejected, 범위</text>
+
+  <path class="line" d="M750 198 L750 236"/>
+  <rect class="box decision" x="500" y="236" width="500" height="78"/>
+  <text x="750" y="267" text-anchor="middle" class="label">정규화 + 라우팅 신호 계산</text>
+  <text x="750" y="291" text-anchor="middle" class="body">개수, 수정 종류 비율, 선호쌍 수, 범위, 사실 충돌 힌트</text>
+
+  <path class="line" d="M750 314 L750 358"/>
+  <rect class="box decision" x="540" y="358" width="420" height="76"/>
+  <text x="750" y="389" text-anchor="middle" class="label">주 수정 대상은 무엇인가?</text>
+  <text x="750" y="413" text-anchor="middle" class="body">행동을 고칠지, 사실/지식을 고칠지 먼저 분기</text>
+
+  <path class="line" d="M610 434 L355 490"/>
+  <text x="420" y="458" class="small">행동 / 스타일 / 안전</text>
+  <path class="line" d="M890 434 L1145 490"/>
+  <text x="990" y="458" class="small">사실 / 도메인 / 혼합</text>
+
+  <rect class="panel" x="48" y="494" width="676" height="512"/>
+  <text x="78" y="530" class="section-title">행동 교정 라인</text>
+  <text x="78" y="555" class="body">말투, 거절 방식, 안전성, 답변 품질처럼 “어떻게 답할지”를 고치는 경우. 데이터 모양에 따라 SFT/SimPO가 갈림.</text>
+
+  <line class="rule" x1="78" y1="580" x2="694" y2="580"/>
+  <text x="96" y="607" class="label">조건</text>
+  <text x="458" y="607" class="label">선택 방법</text>
+
+  <g transform="translate(78,628)">
+    <rect class="box decision" x="0" y="0" width="300" height="66"/>
+    <text x="20" y="27" class="label">적은 행동 수정</text>
+    <text x="20" y="50" class="body">예시 5개 이하</text>
+    <path class="muted-line" d="M310 33 L370 33"/>
+    <rect class="box prep" x="386" y="0" width="250" height="66"/>
+    <text x="511" y="26" text-anchor="middle" class="label">데이터 준비</text>
+    <text x="511" y="48" text-anchor="middle" class="small">행동 예시/쌍 수집</text>
+  </g>
+
+  <g transform="translate(78,710)">
+    <rect class="box decision" x="0" y="0" width="300" height="66"/>
+    <text x="20" y="27" class="label">애매한 중간 구간</text>
+    <text x="20" y="50" class="body">6-99개 또는 noisy pair</text>
+    <path class="muted-line" d="M310 33 L370 33"/>
+    <rect class="box prep" x="386" y="0" width="250" height="66"/>
+    <text x="511" y="26" text-anchor="middle" class="label">데이터 준비</text>
+    <text x="511" y="48" text-anchor="middle" class="small">정제 후 SFT/SimPO</text>
+  </g>
+
+  <g transform="translate(78,792)">
+    <rect class="box decision" x="0" y="0" width="300" height="66"/>
+    <text x="20" y="27" class="label">많음: 선호쌍</text>
+    <text x="20" y="50" class="body">chosen/rejected 100쌍 이상</text>
+    <path class="muted-line" d="M310 33 L370 33"/>
+    <rect class="box pref" x="386" y="0" width="250" height="66"/>
+    <text x="511" y="26" text-anchor="middle" class="label">SimPO</text>
+    <text x="511" y="48" text-anchor="middle" class="small">대안: DPO / KTO</text>
+  </g>
+
+  <g transform="translate(78,874)">
+    <rect class="box decision" x="0" y="0" width="300" height="66"/>
+    <text x="20" y="27" class="label">많음: 정답 예시만</text>
+    <text x="20" y="50" class="body">좋은 답변 예시 100개 이상</text>
+    <path class="muted-line" d="M310 33 L370 33"/>
+    <rect class="box train" x="386" y="0" width="250" height="66"/>
+    <text x="511" y="26" text-anchor="middle" class="label">SFT</text>
+    <text x="511" y="48" text-anchor="middle" class="small">QLoRA 방식으로 행동 학습</text>
+  </g>
+
+  <rect class="box decision" x="78" y="956" width="636" height="34"/>
+  <text x="96" y="978" class="small">행동교정은 Memory Store가 아니라 데이터 문제: 좋은 답변만 많으면 SFT, chosen/rejected 비교쌍이 있으면 SimPO.</text>
+
+  <rect class="panel" x="776" y="494" width="676" height="438"/>
+  <text x="806" y="530" class="section-title">사실 / 지식 교정 라인</text>
+  <text x="806" y="555" class="body">특정 사실, 사내 지식, 도메인 지식 수정. 학습 전까지는 Memory Store로 통합하고, 충분히 많으면 SFT로 승격.</text>
+
+  <line class="rule" x1="806" y1="580" x2="1422" y2="580"/>
+  <text x="824" y="607" class="label">조건</text>
+  <text x="1186" y="607" class="label">선택 방법</text>
+
+  <g transform="translate(806,628)">
+    <rect class="box decision" x="0" y="0" width="300" height="74"/>
+    <text x="20" y="29" class="label">사실/지식 수정</text>
+    <text x="20" y="53" class="body">fact 1-299개</text>
+    <path class="muted-line" d="M310 37 L370 37"/>
+    <rect class="box ledger" x="386" y="0" width="250" height="74"/>
+    <text x="511" y="25" text-anchor="middle" class="label">Memory Store</text>
+    <text x="511" y="47" text-anchor="middle" class="small">저장 + 조회 + 검증</text>
+    <text x="511" y="64" text-anchor="middle" class="tiny">충돌/승격 리포트 포함</text>
+  </g>
+
+  <g transform="translate(806,730)">
+    <rect class="box decision" x="0" y="0" width="300" height="58"/>
+    <text x="20" y="24" class="label">많은 사실 수정</text>
+    <text x="20" y="45" class="body">fact 300개 이상</text>
+    <path class="muted-line" d="M310 29 L370 29"/>
+    <rect class="box train" x="386" y="0" width="250" height="58"/>
+    <text x="511" y="24" text-anchor="middle" class="label">SFT</text>
+    <text x="511" y="45" text-anchor="middle" class="small">QLoRA 어댑터 학습</text>
+  </g>
+
+  <g transform="translate(806,804)">
+    <rect class="box decision" x="0" y="0" width="300" height="58"/>
+    <text x="20" y="24" class="label">도메인 전체 수정</text>
+    <text x="20" y="45" class="body">개수와 무관하게 넓은 범위</text>
+    <path class="muted-line" d="M310 29 L370 29"/>
+    <rect class="box train" x="386" y="0" width="250" height="58"/>
+    <text x="511" y="24" text-anchor="middle" class="label">SFT</text>
+    <text x="511" y="45" text-anchor="middle" class="small">QLoRA 도메인 어댑터</text>
+  </g>
+
+  <g transform="translate(58,1040)">
+    <rect class="box exp" x="0" y="0" width="350" height="76"/>
+    <text x="175" y="30" text-anchor="middle" class="label">실험용 우회 경로</text>
+    <text x="175" y="53" text-anchor="middle" class="body">ROME / MEMIT / EasyEdit export</text>
+  </g>
+
+  <g transform="translate(450,1040)">
+    <rect class="box gate" x="0" y="0" width="994" height="76"/>
+    <text x="24" y="30" class="label">학습 방식 메모</text>
+    <text x="24" y="54" class="body">정답/좋은 예시만 있으면 SFT. 좋은 답 vs 나쁜 답 비교쌍이 있으면 Preference FT(SimPO).</text>
+  </g>
+
+  <rect class="panel" x="58" y="1140" width="1386" height="48"/>
+  <text x="84" y="1170" class="body">산출물: manifest.json, eval_cases.jsonl, Memory Store 로그(memory_ledger.jsonl), active_memory.jsonl, memory_conflicts.json, promotion_report.json, 학습 스크립트.</text>
+</svg>

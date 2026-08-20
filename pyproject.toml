@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "brainwash-pipeline"
+version = "0.1.0"
+description = "A routing, editing, fine-tuning, and validation pipeline for targeted LLM corrections."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "BrainWash Pipeline" }]
+dependencies = []
+
+[project.optional-dependencies]
+train = [
+  "datasets>=2.18",
+  "peft>=0.10",
+  "torch>=2.1",
+  "transformers>=4.40",
+]
+# Local multilingual embeddings for the EmbeddingMatcher backend (transformers
+# + torch directly, mean-pooled; no sentence-transformers wrapper needed).
+# The LlmMatcher backend needs no extra install; it reuses the api/ CLI clients.
+semantic = [
+  "transformers>=4.40",
+  "torch>=2.1",
+]
+test = []
+
+[project.scripts]
+brainwash = "brainwash.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["brainwash*"]
+

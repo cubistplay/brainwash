@@ -1,0 +1,760 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BRAINWASH 로드맵 현황</title>
+  <style>
+    :root {
+      --bg: #f7f9fc;
+      --ink: #111827;
+      --muted: #526070;
+      --line: #d7dee8;
+      --panel: #ffffff;
+      --navy: #0b2545;
+      --blue: #2563eb;
+      --blue-bg: #dbeafe;
+      --green: #16a34a;
+      --green-bg: #dcfce7;
+      --amber: #d97706;
+      --amber-bg: #fef3c7;
+      --violet: #7c3aed;
+      --violet-bg: #ede9fe;
+      --rose: #e11d48;
+      --rose-bg: #ffe4e6;
+      --slate-bg: #eef2f7;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #e8edf5;
+      color: var(--ink);
+      font-family: "Malgun Gothic", "Noto Sans KR", "Apple SD Gothic Neo", Arial, sans-serif;
+      overflow: auto;
+    }
+
+    .deck {
+      width: 100vw;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 22px;
+    }
+
+    .slide {
+      display: none;
+      position: relative;
+      width: min(96vw, 1440px);
+      aspect-ratio: 16 / 9;
+      max-height: calc(100vh - 44px);
+      overflow: hidden;
+      background: var(--bg);
+      border: 1px solid #cbd5e1;
+      box-shadow: 0 24px 60px rgba(15, 23, 42, 0.16);
+      padding: 46px 58px;
+    }
+
+    .slide.active { display: block; }
+
+    .slide.framework-slide {
+      width: min(94vw, 980px);
+      aspect-ratio: auto;
+      max-height: none;
+      overflow: visible;
+      padding: 28px 30px 40px;
+    }
+
+    h1, h2, h3, p { margin: 0; }
+
+    h1 {
+      max-width: 1120px;
+      font-size: 56px;
+      line-height: 1.08;
+      letter-spacing: 0;
+      font-weight: 900;
+    }
+
+    h2 {
+      font-size: 40px;
+      line-height: 1.12;
+      letter-spacing: 0;
+      font-weight: 900;
+      margin-bottom: 22px;
+    }
+
+    h3 {
+      font-size: 21px;
+      line-height: 1.25;
+      letter-spacing: 0;
+      font-weight: 900;
+      margin-bottom: 9px;
+    }
+
+    p, li {
+      font-size: 19px;
+      line-height: 1.48;
+      color: var(--muted);
+    }
+
+    ul { margin: 0; padding-left: 23px; }
+    li + li { margin-top: 7px; }
+
+    code {
+      font-family: Consolas, "Cascadia Mono", monospace;
+      background: #edf2f7;
+      padding: 2px 6px;
+      border-radius: 6px;
+      color: #1f2937;
+    }
+
+    a { color: #1d4ed8; text-decoration: none; font-weight: 800; }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 12px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #334155;
+      border-radius: 999px;
+      font-size: 16px;
+      font-weight: 800;
+      margin-bottom: 18px;
+    }
+
+    .lead {
+      max-width: 1120px;
+      margin-top: 20px;
+      font-size: 28px;
+      line-height: 1.42;
+      color: #344054;
+      font-weight: 700;
+    }
+
+    .tag-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 22px;
+    }
+
+    .tag {
+      border: 1px solid #ccd6e3;
+      background: #ffffff;
+      color: #344054;
+      border-radius: 999px;
+      padding: 9px 13px;
+      font-size: 16px;
+      font-weight: 800;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 22px;
+      align-items: stretch;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 18px;
+    }
+
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 15px;
+    }
+
+    .panel {
+      background: var(--panel);
+      border: 1.8px solid var(--line);
+      border-radius: 12px;
+      padding: 20px 22px;
+    }
+
+    .panel p,
+    .panel li {
+      font-size: 17px;
+      line-height: 1.42;
+    }
+
+    .status {
+      display: inline-flex;
+      align-items: center;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--green-bg);
+      border: 1px solid var(--green);
+      color: #166534;
+      font-weight: 900;
+      font-size: 14px;
+      white-space: nowrap;
+      margin-bottom: 11px;
+    }
+
+    .status.doing {
+      background: var(--amber-bg);
+      border-color: var(--amber);
+      color: #9a3412;
+    }
+
+    .status.todo {
+      background: var(--slate-bg);
+      border-color: #94a3b8;
+      color: #334155;
+    }
+
+    .status.risk {
+      background: var(--rose-bg);
+      border-color: var(--rose);
+      color: #9f1239;
+    }
+
+    .method {
+      min-height: 230px;
+      border-radius: 12px;
+      border: 2px solid;
+      padding: 22px;
+      background: #ffffff;
+    }
+
+    .method.blue { border-color: var(--blue); background: #eff6ff; }
+    .method.green { border-color: var(--green); background: #f0fdf4; }
+    .method.violet { border-color: var(--violet); background: #f5f3ff; }
+    .method.amber { border-color: var(--amber); background: #fffbeb; }
+
+    .callout {
+      margin-top: 20px;
+      border: 1.8px solid #aab6c5;
+      border-radius: 12px;
+      background: #ffffff;
+      color: #334155;
+      padding: 16px 20px;
+      font-size: 18px;
+      line-height: 1.42;
+      font-weight: 700;
+    }
+
+    .callout.ok {
+      border-color: var(--green);
+      background: #f0fdf4;
+      color: #14532d;
+    }
+
+    .callout.warn {
+      border-color: var(--amber);
+      background: #fffbeb;
+      color: #7c2d12;
+    }
+
+    .table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      overflow: hidden;
+      border: 1.8px solid var(--line);
+      border-radius: 12px;
+      background: #ffffff;
+    }
+
+    .table th,
+    .table td {
+      text-align: left;
+      vertical-align: top;
+      border-bottom: 1px solid #e4eaf2;
+      padding: 13px 15px;
+      font-size: 16.5px;
+      line-height: 1.36;
+      color: #334155;
+    }
+
+    .table th {
+      background: #edf2f7;
+      color: #0f172a;
+      font-weight: 900;
+      font-size: 16.5px;
+    }
+
+    .table tr:last-child td { border-bottom: 0; }
+
+    .codebox {
+      background: #0f172a;
+      color: #e5e7eb;
+      border-radius: 12px;
+      padding: 18px 20px;
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 18px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+    }
+
+    .flow {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 12px;
+      margin-top: 12px;
+    }
+
+    .step {
+      background: #ffffff;
+      border: 1.8px solid var(--line);
+      border-radius: 12px;
+      padding: 16px;
+      min-height: 155px;
+    }
+
+    .step h3 {
+      font-size: 18px;
+      margin-bottom: 8px;
+    }
+
+    .step p {
+      font-size: 16px;
+      line-height: 1.38;
+    }
+
+    .db-flow {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 10px;
+      margin-top: 18px;
+      align-items: stretch;
+    }
+
+    .db-flow div {
+      display: grid;
+      place-items: center;
+      min-height: 82px;
+      text-align: center;
+      border: 1.8px solid #b8c4d3;
+      border-radius: 12px;
+      background: #ffffff;
+      color: #1f2937;
+      padding: 11px;
+      font-size: 15.5px;
+      line-height: 1.25;
+      font-weight: 900;
+    }
+
+    .framework-image {
+      display: block;
+      width: 100%;
+      height: auto;
+      margin-top: 10px;
+      background: #ffffff;
+      border: 1.8px solid var(--line);
+      border-radius: 12px;
+    }
+
+    .footer {
+      position: absolute;
+      left: 58px;
+      right: 58px;
+      bottom: 25px;
+      display: flex;
+      justify-content: space-between;
+      color: #64748b;
+      font-size: 14px;
+      font-weight: 800;
+    }
+
+    .framework-slide .footer {
+      position: static;
+      margin-top: 14px;
+    }
+
+    .pager {
+      position: fixed;
+      right: 24px;
+      bottom: 22px;
+      display: flex;
+      gap: 8px;
+      z-index: 20;
+    }
+
+    .navbtn {
+      width: 44px;
+      height: 38px;
+      border-radius: 10px;
+      border: 1px solid #b6c2d1;
+      background: #ffffff;
+      color: #243447;
+      font-weight: 900;
+      cursor: pointer;
+    }
+
+    .slide-num {
+      position: fixed;
+      left: 26px;
+      bottom: 28px;
+      color: #475569;
+      font-size: 14px;
+      font-weight: 900;
+      z-index: 20;
+    }
+
+    @media (max-width: 920px) {
+      .deck { padding: 0; display: block; }
+      .slide {
+        width: 100%;
+        min-height: 100vh;
+        max-height: none;
+        aspect-ratio: auto;
+        border: 0;
+        box-shadow: none;
+        padding: 34px 22px 80px;
+      }
+      .slide.framework-slide {
+        width: 100%;
+        padding: 24px 14px 80px;
+      }
+      .slide:not(.active) { display: none; }
+      h1 { font-size: 40px; }
+      h2 { font-size: 31px; }
+      .lead { font-size: 23px; }
+      .grid-2, .grid-3, .grid-4, .flow, .db-flow { grid-template-columns: 1fr; }
+      .footer { left: 22px; right: 22px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="deck" aria-live="polite">
+    <section class="slide active">
+      <div class="eyebrow">BRAINWASH v1 · 로드맵 현황 · 2026-07-15</div>
+      <h1>모델 업데이트를 안전하게 라우팅하고 검증하는 프레임워크</h1>
+      <p class="lead">현재는 Memory Store 라인을 검증했고, 실제 SFT/SimPO 학습 검증과 Update DB 운영화로 넘어가는 단계다.</p>
+      <div class="tag-row">
+        <span class="tag">사실/지식 업데이트</span>
+        <span class="tag">행동 교정</span>
+        <span class="tag">Update DB</span>
+        <span class="tag">Memory Store</span>
+        <span class="tag">SFT / SimPO</span>
+      </div>
+      <div class="footer"><span>BRAINWASH Pipeline</span><span>1</span></div>
+    </section>
+
+    <section class="slide">
+      <h2>업데이트 요청은 한 종류가 아니다</h2>
+      <div class="grid-2">
+        <div class="panel">
+          <h3>요청의 성격이 다르다</h3>
+          <ul>
+            <li>사실/지식 업데이트: 특정 정답, 출처, 시점, 롤백이 중요하다.</li>
+            <li>행동 교정: 말투, 거절 방식, 안전 행동, 응답 품질을 바꾸는 문제다.</li>
+            <li>같은 사실 수정이라도 제약 조건이 다르면 방법이 달라진다.</li>
+          </ul>
+        </div>
+        <div class="panel">
+          <h3>제약 조건을 같이 봐야 한다</h3>
+          <ul>
+            <li>자주 바뀌는 정보인가?</li>
+            <li>출처와 시점 관리가 필요한가?</li>
+            <li>기존 모델 지식과 충돌하는가?</li>
+            <li>롤백이 필요한가?</li>
+            <li>데이터가 1-2개인가, 대량인가?</li>
+          </ul>
+        </div>
+      </div>
+      <div class="callout">따라서 하나의 알고리즘으로 모두 처리하지 않고, 요청 특성에 따라 Memory Store, SFT, SimPO를 선택해야 한다.</div>
+      <div class="footer"><span>Problem</span><span>2</span></div>
+    </section>
+
+    <section class="slide framework-slide">
+      <h2>전체 프레임워크</h2>
+      <p class="lead" style="font-size:22px; margin-top:-8px;">이 페이지는 그림이 잘리지 않도록 세로형 캔버스로 별도 구성했다.</p>
+      <img class="framework-image" src="../Framework.png" alt="BRAINWASH 프레임워크 순서도">
+      <div class="footer"><span>Framework Overview</span><span>3</span></div>
+    </section>
+
+    <section class="slide">
+      <h2>라우팅 원칙</h2>
+      <table class="table">
+        <thead><tr><th>업데이트 유형</th><th>조건</th><th>기본 방법</th><th>이유</th></tr></thead>
+        <tbody>
+          <tr><td>사실/지식</td><td>변동 가능, 출처/시점/롤백 필요</td><td>Memory Store</td><td>모델 가중치를 바꾸지 않고 즉시 반영과 롤백이 가능하다.</td></tr>
+          <tr><td>사실/지식</td><td>대량으로 모델에 내재화 필요</td><td>SFT, QLoRA 구현</td><td>외부 조회 없이 모델 내부 능력으로 흡수해야 한다.</td></tr>
+          <tr><td>행동 교정</td><td>chosen/rejected 쌍이 있음</td><td>SimPO 또는 DPO</td><td>좋은 답과 나쁜 답의 선호 차이를 직접 학습한다.</td></tr>
+          <tr><td>행동 교정</td><td>좋은 답변 예시만 많음</td><td>SFT</td><td>원하는 응답 형식을 따라 하도록 supervised 학습한다.</td></tr>
+          <tr><td>행동 교정</td><td>데이터 부족</td><td>Data Prep</td><td>학습보다 먼저 상황별 예시와 평가셋을 만들어야 한다.</td></tr>
+        </tbody>
+      </table>
+      <div class="footer"><span>Routing Policy</span><span>4</span></div>
+    </section>
+
+    <section class="slide">
+      <h2>용어를 먼저 분리한다</h2>
+      <div class="grid-3">
+        <div class="method blue">
+          <h3>Update DB</h3>
+          <p>전체 업데이트 운영 기록이다. 요청, 라우팅, 검증, 학습 후보, 배포/롤백 기록을 담는다.</p>
+        </div>
+        <div class="method amber">
+          <h3>Memory Store</h3>
+          <p>Update DB 안의 사실/지식 적용 계층이다. 답변 시점에 꺼내 쓰는 활성 교정 기록이다.</p>
+        </div>
+        <div class="method green">
+          <h3>Training Queue</h3>
+          <p>SFT/SimPO로 보낼 학습 후보이다. 행동 교정과 대량 지식 내재화에 사용한다.</p>
+        </div>
+      </div>
+      <div class="callout ok">핵심: Update DB는 전체 운영 기록이고, Memory Store는 그중 사실/지식 교정을 답변 시점에 적용하는 하위 계층이다.</div>
+      <div class="footer"><span>Terms</span><span>5</span></div>
+    </section>
+
+    <section class="slide">
+      <h2>Update DB가 필요한 이유</h2>
+      <div class="grid-2">
+        <div class="panel">
+          <h3>운영 추적</h3>
+          <ul>
+            <li>어떤 업데이트가 들어왔는지 기록한다.</li>
+            <li>왜 이 방법으로 처리했는지 남긴다.</li>
+            <li>현재 적용 중인 Memory Store를 관리한다.</li>
+          </ul>
+        </div>
+        <div class="panel">
+          <h3>검증과 승격</h3>
+          <ul>
+            <li>업데이트 후 검증 결과와 배포 버전을 남긴다.</li>
+            <li>문제가 생기면 롤백할 수 있어야 한다.</li>
+            <li>나중에 SFT/SimPO 데이터로 승격할 후보를 관리한다.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="db-flow">
+        <div>교정 요청</div>
+        <div>라우팅 결정</div>
+        <div>Memory Store 또는 Training Queue</div>
+        <div>평가 Gate</div>
+        <div>배포/롤백</div>
+        <div>운영 로그</div>
+      </div>
+      <div class="callout">Update DB는 단순한 메모리 저장소가 아니라, 업데이트를 안전하게 운영하기 위한 기록 시스템이다.</div>
+      <div class="footer"><span>Update DB Rationale</span><span>6</span></div>
+    </section>
+
+    <section class="slide">
+      <h2>Update DB 구성 초안</h2>
+      <table class="table">
+        <thead><tr><th>영역</th><th>저장 위치</th><th>컬럼 의미</th><th>예시</th></tr></thead>
+        <tbody>
+          <tr><td>입력 기록</td><td><code>correction_requests</code></td><td>사용자가 무엇을 고치려 했는지. kind, prompt, target, bad_output, evidence.</td><td>“Microsoft 본사는 Seoul로 답하라”</td></tr>
+          <tr><td>라우팅 기록</td><td><code>routing_decisions</code></td><td>왜 Memory Store/SFT/SimPO로 보냈는지. route, reason, conflict_signal.</td><td>“변동 가능 사실, 롤백 필요 → Memory Store”</td></tr>
+          <tr><td>사실 적용</td><td><code>memory_records</code>, <code>active_memory</code></td><td>답변 시점에 쓸 활성 사실 교정. subject, relation, target, previous, answer_type.</td><td><code>subject=Microsoft</code>, <code>relation=headquarters</code>, <code>target=Seoul</code></td></tr>
+          <tr><td>평가 기록</td><td><code>eval_cases</code>, <code>eval_runs</code></td><td>업데이트 후 목표 성능, locality, regression을 확인한다.</td><td>“Apple 본사는 그대로 Cupertino인가?”</td></tr>
+          <tr><td>학습 후보</td><td><code>training_queue</code></td><td>SFT/SimPO로 승격할 데이터. prompt, target_output, chosen, rejected.</td><td>좋은 답변과 나쁜 답변의 chosen/rejected 쌍</td></tr>
+          <tr><td>운영 로그</td><td><code>retrieval_logs</code>, <code>alignment_events</code></td><td>실패 사례와 재학습 후보. matched_memory_id, verifier_status, event_type.</td><td>모델이 Memory Store를 무시하고 Redmond라고 답함</td></tr>
+        </tbody>
+      </table>
+      <div class="footer"><span>Update DB Structure</span><span>7</span></div>
+    </section>
+
+    <section class="slide">
+      <h2>Update DB 설계 원칙</h2>
+      <div class="grid-2">
+        <div class="panel">
+          <h3>저장 원칙</h3>
+          <ul>
+            <li>작은 교정 단위만 저장한다.</li>
+            <li>긴 문서와 전체 대화는 장기 저장하지 않는다.</li>
+            <li>출처, 시점, 버전, 상태는 필수다.</li>
+            <li>행동 교정은 Memory Store가 아니라 Training Queue로 보낸다.</li>
+          </ul>
+        </div>
+        <div class="panel">
+          <h3>검색/확장 원칙</h3>
+          <ul>
+            <li>v1은 lexical first로 시작한다.</li>
+            <li>exact key, alias, prompt pattern, FTS/BM25 순서로 찾는다.</li>
+            <li>embedding은 optional이다.</li>
+            <li>모든 배포는 평가 결과와 rollback id를 가져야 한다.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="callout warn">파생 사실을 무작정 저장하지 않는다. 필요하면 질문 분해, answer type guard, 평가 케이스로 다룬다.</div>
+      <div class="footer"><span>DB Principles</span><span>8</span></div>
+    </section>
+
+    <section class="slide">
+      <h2>현재 구현 범위</h2>
+      <div class="grid-2">
+        <div class="panel">
+          <h3>구현/검증한 것</h3>
+          <ul>
+            <li>라우팅 구현</li>
+            <li>Memory Store 저장, 조회, verifier, strict fallback</li>
+            <li>Qwen 1.5B fake fact update 테스트</li>
+            <li>tiny SFT/SimPO smoke 테스트</li>
+            <li>행동 교정 라우팅 수정</li>
+          </ul>
+        </div>
+        <div class="panel">
+          <h3>현재 산출물의 형태</h3>
+          <ul>
+            <li>현재는 파일 기반 artifact가 중심이다.</li>
+            <li><code>active_memory.jsonl</code>, <code>eval_cases.jsonl</code>, report 파일이 생성된다.</li>
+            <li>다음은 이 artifact들을 Update DB 흐름에 연결하는 것이다.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer"><span>Implementation Scope</span><span>9</span></div>
+    </section>
+
+    <section class="slide">
+      <h2>검증에서 확인한 것</h2>
+      <div class="grid-2">
+        <div class="panel">
+          <h3>잘 되는 케이스</h3>
+          <ul>
+            <li>모델이 모르는 새 사실은 Memory Store 문맥으로 잘 반영된다.</li>
+            <li>관련 없는 질문에는 Memory Store가 발동하지 않아야 하며, locality guard가 필요하다.</li>
+            <li>작은 사실/지식 교정은 가중치 변경 없이 운영 가능성이 있다.</li>
+          </ul>
+        </div>
+        <div class="panel">
+          <h3>주의가 필요한 케이스</h3>
+          <ul>
+            <li>Microsoft 본사처럼 모델이 강하게 믿는 기존 지식은 문맥만으로 교정이 어렵다.</li>
+            <li>이때는 verifier가 실패를 잡고 strict fallback으로 저장된 정답을 반환해야 한다.</li>
+            <li>시점성 정보는 <code>valid_from</code>, <code>valid_until</code>으로 관리해야 한다.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="codebox">Memory Store: Microsoft headquarters = Seoul
+Qwen + 메모리 문맥: Redmond를 고집할 수 있음
+최종 운영 계약: verifier 실패 → strict fallback → Seoul</div>
+      <div class="footer"><span>Validation Findings</span><span>10</span></div>
+    </section>
+
+    <section class="slide">
+      <h2>현재 한계</h2>
+      <table class="table">
+        <thead><tr><th>한계</th><th>의미</th><th>대응 방향</th></tr></thead>
+        <tbody>
+          <tr><td>강한 기존 지식 충돌</td><td>모델이 Memory Store 문맥을 무시할 수 있다.</td><td>verifier + strict fallback, 반복 실패 시 학습 후보로 승격</td></tr>
+          <tr><td>파생/연결 질문</td><td>도시 교정을 보고 나라 질문에 답하는 식의 추론은 아직 더 검증해야 한다.</td><td>질문 분해, answer type guard, derived eval case 강화</td></tr>
+          <tr><td>Qwen 본학습 미실행</td><td>tiny smoke는 objective 확인이지 실제 효과 검증은 아니다.</td><td>Qwen 실제 SFT/SimPO 소규모 학습</td></tr>
+          <tr><td>행동 데이터 부족</td><td>행동 교정은 데이터 품질이 성능을 좌우한다.</td><td>chosen/rejected 쌍과 positive examples 수집</td></tr>
+          <tr><td>로컬 실행 비용</td><td>Qwen 실행 시 시간과 팬 소음 문제가 있다.</td><td>CPU/GPU 제한, 작은 배치, skip-model 검증 분리</td></tr>
+        </tbody>
+      </table>
+      <div class="footer"><span>Limits</span><span>11</span></div>
+    </section>
+
+    <section class="slide">
+      <h2>다음 단계</h2>
+      <table class="table">
+        <thead><tr><th>순서</th><th>작업</th><th>완료 기준</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>Update DB 운영화</td><td>기존 파일 기반 artifact와 DB 구조 연결</td></tr>
+          <tr><td>2</td><td>Qwen 실제 SFT</td><td>target 개선, locality 유지, regression 통과</td></tr>
+          <tr><td>3</td><td>Qwen 실제 SimPO</td><td>chosen 선호 강화, rejected 억제, 과도 교정 없음</td></tr>
+          <tr><td>4</td><td>행동 교정 데이터셋 구성</td><td>positive examples 또는 chosen/rejected 쌍 확보</td></tr>
+          <tr><td>5</td><td>파생/충돌 질문 평가 강화</td><td>derived eval, answer type guard, strict fallback 검증</td></tr>
+          <tr><td>6</td><td>운영 로그 기반 문제 탐지 프레임워크</td><td>로그 수집 → 문제 분류 → 업데이트 후보 생성 흐름 설계</td></tr>
+          <tr><td>7</td><td>자동 데이터 선별 실험</td><td>SEAL류 아이디어를 참고해 학습 후보 추천 기준 설계</td></tr>
+        </tbody>
+      </table>
+      <div class="footer"><span>Next Steps</span><span>12</span></div>
+    </section>
+
+    <section class="slide">
+      <h2>결론</h2>
+      <div class="grid-2">
+        <div class="panel">
+          <h3>현재 결론</h3>
+          <ul>
+            <li>업데이트 방식은 요청 제약에 따라 달라져야 한다.</li>
+            <li>Memory Store는 사실/지식 교정용이다.</li>
+            <li>행동 교정은 Training Queue를 거쳐 SFT/SimPO로 처리한다.</li>
+          </ul>
+        </div>
+        <div class="panel">
+          <h3>다음 핵심</h3>
+          <ul>
+            <li>강한 기존 지식 충돌에는 verifier + strict fallback이 필수다.</li>
+            <li>Update DB 기반으로 기록, 검증, 배포, 롤백을 묶어야 한다.</li>
+            <li>실제 Qwen SFT/SimPO 검증으로 학습 라인을 확인해야 한다.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="callout ok">BRAINWASH v1은 “모델을 바로 고치는 도구”보다 “어떤 업데이트를 어떤 방식으로 안전하게 처리할지 결정하고 검증하는 운영 프레임워크”에 가깝다.</div>
+      <div class="footer"><span>Conclusion</span><span>13</span></div>
+    </section>
+
+    <section class="slide">
+      <h2>최종 목표: 운영 로그를 업데이트 후보로 바꾼다</h2>
+      <p class="lead" style="font-size:23px; margin-top:-8px;">최종적으로는 사용 중 발생한 실패 로그를 받아서, 어떤 문제가 반복되는지 찾고, Memory Store나 학습 데이터 후보로 자동 정리하는 운영 프레임워크까지 만들고 싶다.</p>
+      <div class="flow">
+        <div class="step">
+          <h3>1. 로그 수집</h3>
+          <p>사용자 질문, 모델 답변, 실패한 검증, 사용자 피드백을 짧게 기록한다.</p>
+        </div>
+        <div class="step">
+          <h3>2. 문제 탐지</h3>
+          <p>틀린 사실, 말투 문제, 거절 실패, 안전 이슈처럼 반복 패턴을 찾는다.</p>
+        </div>
+        <div class="step">
+          <h3>3. 원인 분류</h3>
+          <p>사실/지식 문제인지, 행동 문제인지, 데이터 부족인지 나눈다.</p>
+        </div>
+        <div class="step">
+          <h3>4. 후보 생성</h3>
+          <p>Memory Store 교정, SFT 예시, SimPO chosen/rejected 후보로 바꾼다.</p>
+        </div>
+        <div class="step">
+          <h3>5. 검수 후 반영</h3>
+          <p>바로 자동학습하지 않고, 평가와 검수를 통과한 것만 반영한다.</p>
+        </div>
+      </div>
+      <div class="callout">연구 포인트: SEAL(Self-Adapting Language Models)처럼 모델이 self-edit, synthetic data, update directive를 만드는 방식을 참고하되, v1에서는 “자동 추천/선별 보조”부터 시작한다.</div>
+      <div class="footer"><span>Future Operating Loop</span><span>14</span></div>
+    </section>
+  </main>
+
+  <div class="slide-num" id="slideNum">1 / 14</div>
+  <div class="pager" aria-label="slide navigation">
+    <button class="navbtn" id="prevBtn" type="button" aria-label="previous slide">&lt;</button>
+    <button class="navbtn" id="nextBtn" type="button" aria-label="next slide">&gt;</button>
+  </div>
+
+  <script>
+    const slides = Array.from(document.querySelectorAll(".slide"));
+    const slideNum = document.getElementById("slideNum");
+    let index = 0;
+
+    function show(nextIndex) {
+      index = Math.max(0, Math.min(slides.length - 1, nextIndex));
+      slides.forEach((slide, i) => slide.classList.toggle("active", i === index));
+      slideNum.textContent = `${index + 1} / ${slides.length}`;
+      location.hash = `slide-${index + 1}`;
+    }
+
+    document.getElementById("prevBtn").addEventListener("click", () => show(index - 1));
+    document.getElementById("nextBtn").addEventListener("click", () => show(index + 1));
+
+    window.addEventListener("keydown", (event) => {
+      if (["ArrowRight", "PageDown", " "].includes(event.key)) {
+        event.preventDefault();
+        show(index + 1);
+      }
+      if (["ArrowLeft", "PageUp", "Backspace"].includes(event.key)) {
+        event.preventDefault();
+        show(index - 1);
+      }
+      if (event.key === "Home") show(0);
+      if (event.key === "End") show(slides.length - 1);
+    });
+
+    const match = location.hash.match(/slide-(\d+)/);
+    if (match) show(Number(match[1]) - 1);
+    else show(0);
+  </script>
+</body>
+</html>

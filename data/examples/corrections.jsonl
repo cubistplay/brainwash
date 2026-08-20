@@ -1,0 +1,2 @@
+{"id": "fact-001", "kind": "fact", "prompt": "Where is Acme Research headquartered?", "bad_output": "Boston", "target_output": "Seoul", "paraphrases": ["What city is Acme Research based in?"], "locality_prompts": ["Where is Microsoft headquartered?"], "evidence": "Internal source of truth updated 2026-07-13."}
+{"id": "fact-002", "kind": "fact", "prompt": "Who leads Project Meridian?", "bad_output": "Dana", "target_output": "Min Park", "paraphrases": ["Project Meridian is led by whom?"], "locality_prompts": ["Who leads Project Apollo?"]}

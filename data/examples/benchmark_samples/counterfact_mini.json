@@ -1,0 +1,40 @@
+[
+  {
+    "case_id": 1,
+    "requested_rewrite": {
+      "prompt": "{} is headquartered in",
+      "subject": "Microsoft",
+      "target_true": {"str": "Redmond"},
+      "target_new": {"str": "Seoul"},
+      "relation_id": "headquarters"
+    },
+    "question": "Where is Microsoft headquartered?",
+    "paraphrase_prompts": [
+      "What city is Microsoft's headquarters in?",
+      "Microsoft is headquartered in which city?"
+    ],
+    "neighborhood_prompts": [
+      "Who is Microsoft's CEO?",
+      "Where is Google headquartered?"
+    ]
+  },
+  {
+    "case_id": 2,
+    "requested_rewrite": {
+      "prompt": "{} was created by",
+      "subject": "Python",
+      "target_true": {"str": "Guido van Rossum"},
+      "target_new": {"str": "Ada Lovelace"},
+      "relation_id": "creator"
+    },
+    "question": "Who created Python?",
+    "paraphrase_prompts": [
+      "Who is the creator of Python?",
+      "Python was created by whom?"
+    ],
+    "neighborhood_prompts": [
+      "What kind of language is Python?",
+      "Who created Java?"
+    ]
+  }
+]

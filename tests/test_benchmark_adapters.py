@@ -1,0 +1,132 @@
+import unittest
+
+try:
+    from tests.matcher_stub import use_keyword_matcher
+except ImportError:
+    from matcher_stub import use_keyword_matcher
+
+from brainwash.benchmarks import load_counterfact_requests, load_mquake_requests
+from brainwash.conversation import ConversationResolver
+
+setUpModule, tearDownModule = use_keyword_matcher()
+
+
+class BenchmarkAdapterTests(unittest.TestCase):
+    def test_counterfact_loader_sets_answer_type(self):
+        rows = [
+            {
+                "case_id": 1,
+                "requested_rewrite": {
+                    "prompt": "{} is headquartered in",
+                    "subject": "Microsoft",
+                    "target_true": {"str": "Redmond"},
+                    "target_new": {"str": "Seoul"},
+                    "relation_id": "headquarters",
+                },
+                "question": "Where is Microsoft headquartered?",
+            }
+        ]
+
+        requests = load_counterfact_requests(rows)
+
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0].target_output, "Seoul")
+        self.assertEqual(requests[0].bad_output, "Redmond")
+        self.assertEqual(requests[0].metadata["answer_type"], "city")
+
+    def test_mquake_loader_returns_multihop_cases(self):
+        rows = [
+            {
+                "case_id": 1,
+                "requested_rewrite": [
+                    {
+                        "prompt": "{} is headquartered in",
+                        "subject": "Microsoft",
+                        "target_true": {"str": "Redmond"},
+                        "target_new": {"str": "Seoul"},
+                        "question": "Where is Microsoft headquartered?",
+                    }
+                ],
+                "questions": ["What country is the city where Microsoft is headquartered in?"],
+                "answer": "United States",
+                "new_answer": "South Korea",
+            }
+        ]
+
+        requests, multihop = load_mquake_requests(rows)
+
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(len(multihop), 1)
+        self.assertEqual(multihop[0]["new_answer"], "South Korea")
+
+    def test_mquake_loader_does_not_treat_supporting_hops_as_paraphrases(self):
+        rows = [
+            {
+                "case_id": 1,
+                "requested_rewrite": [
+                    {
+                        "prompt": "{} is headquartered in",
+                        "subject": "Microsoft",
+                        "target_true": {"str": "Redmond"},
+                        "target_new": {"str": "Seoul"},
+                        "question": "Where is Microsoft headquartered?",
+                    }
+                ],
+                "questions": ["What country is the city where Microsoft is headquartered in?"],
+                "new_answer": "South Korea",
+                "new_single_hops": [
+                    {"question": "Where is Microsoft headquartered?", "answer": "Seoul"},
+                    {"question": "Which country is Seoul in?", "answer": "South Korea"},
+                ],
+            }
+        ]
+
+        requests, _ = load_mquake_requests(rows)
+
+        self.assertIn("Where is Microsoft headquartered?", requests[0].paraphrases)
+        self.assertNotIn("Which country is Seoul in?", requests[0].paraphrases)
+
+    def test_mquake_loader_does_not_read_national_as_nation_question(self):
+        rows = [
+            {
+                "case_id": 1,
+                "requested_rewrite": [
+                    {
+                        "prompt": "{} is coached by",
+                        "subject": "Iran national football team",
+                        "relation_id": "P286",
+                        "target_true": {"str": "Amir Ghalenoei"},
+                        "target_new": {"str": "Tom Thibodeau"},
+                        "question": "Who is the head coach of Iran national football team?",
+                    }
+                ],
+                "questions": [],
+            }
+        ]
+
+        requests, _ = load_mquake_requests(rows)
+
+        self.assertEqual(requests[0].metadata["answer_type"], "person")
+
+    def test_conversation_resolver_rewrites_single_subject_follow_up(self):
+        resolver = ConversationResolver()
+        resolver.observe_subject("Microsoft")
+
+        resolved = resolver.resolve("Where is it headquartered?")
+
+        self.assertEqual(resolved.status, "resolved")
+        self.assertEqual(resolved.rewritten, "Where is Microsoft headquartered?")
+
+    def test_conversation_resolver_blocks_ambiguous_follow_up(self):
+        resolver = ConversationResolver()
+        resolver.observe_subject("Microsoft")
+        resolver.observe_subject("Apple")
+
+        resolved = resolver.resolve("Where is it headquartered?")
+
+        self.assertEqual(resolved.status, "ambiguous")
+        self.assertEqual(resolved.rewritten, "Where is it headquartered?")
+
+
+if __name__ == "__main__":
+    unittest.main()

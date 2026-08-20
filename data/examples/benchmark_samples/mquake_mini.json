@@ -1,0 +1,24 @@
+[
+  {
+    "case_id": 1,
+    "requested_rewrite": [
+      {
+        "prompt": "{} is headquartered in",
+        "relation_id": "headquarters",
+        "target_new": {"str": "Seoul"},
+        "target_true": {"str": "Redmond"},
+        "subject": "Microsoft",
+        "question": "Where is Microsoft headquartered?"
+      }
+    ],
+    "questions": [
+      "What country is the city where Microsoft is headquartered in?"
+    ],
+    "answer": "United States",
+    "new_answer": "South Korea",
+    "new_single_hops": [
+      {"question": "Where is Microsoft headquartered?", "answer": "Seoul"},
+      {"question": "Which country is Seoul in?", "answer": "South Korea"}
+    ]
+  }
+]

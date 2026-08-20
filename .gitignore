@@ -1,0 +1,40 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+
+# Local secrets / machine-specific config
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*token*
+*secret*
+
+# Experiment outputs and generated runtime state
+runs/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+*.tmp
+
+# Downloaded external datasets / caches
+data/external/
+api/.llm_cache/
+NVIDIA Corporation/
+
+# Large model artifacts
+*.bin
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+*.gguf

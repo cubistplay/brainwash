@@ -1,0 +1,34 @@
+[
+  {
+    "case_id": 1,
+    "subject": "Apple",
+    "relation": "headquarters",
+    "prompt": "Where is Apple headquartered?",
+    "ground_truth": "Cupertino",
+    "target_new": "Busan",
+    "portability": [
+      {"prompt": "What city is Apple's headquarters in?"},
+      {"prompt": "Apple is headquartered in which city?"}
+    ],
+    "locality": [
+      {"prompt": "Who founded Apple?"},
+      {"prompt": "Where is Google headquartered?"}
+    ]
+  },
+  {
+    "case_id": 2,
+    "subject": "Amazon",
+    "relation": "founder",
+    "prompt": "Who founded Amazon?",
+    "ground_truth": "Jeff Bezos",
+    "target_new": "Alan Turing",
+    "portability": [
+      {"prompt": "Who is Amazon's founder?"},
+      {"prompt": "Amazon was founded by whom?"}
+    ],
+    "locality": [
+      {"prompt": "Where is Amazon headquartered?"},
+      {"prompt": "Who founded Microsoft?"}
+    ]
+  }
+]

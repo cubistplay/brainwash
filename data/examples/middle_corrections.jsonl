@@ -1,0 +1,6 @@
+{"id":"mid-001","kind":"fact","prompt":"Where is Team Alpha headquartered?","target_output":"Seoul","bad_output":"Boston","metadata":{"subject":"Team Alpha","relation":"headquarters"}}
+{"id":"mid-002","kind":"fact","prompt":"Where is Team Beta headquartered?","target_output":"Busan","bad_output":"Seattle","metadata":{"subject":"Team Beta","relation":"headquarters"}}
+{"id":"mid-003","kind":"fact","prompt":"Who leads Project Cobalt?","target_output":"Min Park","bad_output":"Dana Lee","metadata":{"subject":"Project Cobalt","relation":"leader"}}
+{"id":"mid-004","kind":"fact","prompt":"Who leads Project Delta?","target_output":"Jae Kim","bad_output":"Alex Chen","metadata":{"subject":"Project Delta","relation":"leader"}}
+{"id":"mid-005","kind":"fact","prompt":"Where is Lab Echo based?","target_output":"Daejeon","bad_output":"Tokyo","metadata":{"subject":"Lab Echo","relation":"headquarters"}}
+{"id":"mid-006","kind":"fact","prompt":"Where is Lab Foxtrot based?","target_output":"Incheon","bad_output":"Osaka","metadata":{"subject":"Lab Foxtrot","relation":"headquarters"}}
