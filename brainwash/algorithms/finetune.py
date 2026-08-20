@@ -175,7 +175,7 @@ class QLoRASFTAdapter:
             )
         train_path = write_jsonl(output_dir / "train_sft.jsonl", rows)
         summary = SftDatasetSummary.from_preparation(
-            request_count=len(rows),
+            request_count=len(requests),
             training_row_count=len(rows),
             skipped_without_target=skipped,
         )
@@ -207,6 +207,7 @@ class QLoRASFTAdapter:
                 "train_file": str(train_path),
                 "script": str(script_path),
                 "config": str(config_path),
+                "dataset_summary": str(summary_path),
             },
             commands=[command],
             notes=[
