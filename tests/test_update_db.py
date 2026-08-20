@@ -7,13 +7,103 @@ try:
 except ImportError:
     from matcher_stub import use_keyword_matcher
 
-from brainwash.memory.update_db import UpdateDb
+from brainwash.memory.update_db import (
+    AliasRetrievalStrategy,
+    ExactRetrievalStrategy,
+    FullTextRetrievalStrategy,
+    PatternRetrievalStrategy,
+    RetrievalStrategy,
+    UpdateDb,
+)
 from brainwash.schema import CorrectionRequest
 
 setUpModule, tearDownModule = use_keyword_matcher()
 
 
+class RecordingRetrievalStrategy(RetrievalStrategy):
+    route = "exact"
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def find(self, _connection, prompt: str, normalized_prompt: str):
+        self.calls.append((prompt, normalized_prompt))
+        return []
+
+
 class UpdateDbTests(unittest.TestCase):
+    @staticmethod
+    def _fact_request() -> CorrectionRequest:
+        return CorrectionRequest(
+            id="ms-hq",
+            prompt="Where is Microsoft headquartered?",
+            kind="fact",
+            target_output="Seoul",
+            bad_output="Redmond",
+            paraphrases=["What city is Microsoft's headquarters in?"],
+            metadata={
+                "subject": "Microsoft",
+                "relation": "headquarters",
+                "answer_type": "city",
+            },
+        )
+
+    def test_default_retrieval_strategies_keep_query_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with UpdateDb.create(Path(tmp) / "update.db") as db:
+                self.assertEqual(
+                    [type(strategy) for strategy in db.retrieval_strategies],
+                    [
+                        ExactRetrievalStrategy,
+                        AliasRetrievalStrategy,
+                        PatternRetrievalStrategy,
+                        FullTextRetrievalStrategy,
+                    ],
+                )
+
+    def test_empty_retrieval_strategies_explicitly_disable_memory_lookup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with UpdateDb.create(
+                Path(tmp) / "update.db", retrieval_strategies=()
+            ) as db:
+                db.ingest_requests([self._fact_request()], route="memory_store")
+
+                edit, trace = db.retrieve_memory_edit(
+                    "Where is Microsoft headquartered?"
+                )
+
+                self.assertIsNone(edit)
+                self.assertEqual(trace["route"], "none")
+                self.assertEqual(trace["reason"], "no_active_memory_match")
+
+    def test_injected_retrieval_strategy_receives_normalized_query(self):
+        strategy = RecordingRetrievalStrategy()
+        with tempfile.TemporaryDirectory() as tmp:
+            with UpdateDb.create(
+                Path(tmp) / "update.db", retrieval_strategies=(strategy,)
+            ) as db:
+                db.ingest_requests([self._fact_request()], route="memory_store")
+
+                edit, trace = db.retrieve_memory_edit(
+                    "  WHERE is Microsoft headquartered?  "
+                )
+
+                self.assertIsNone(edit)
+                self.assertEqual(trace["route"], "none")
+                self.assertEqual(
+                    strategy.calls,
+                    [
+                        (
+                            "  WHERE is Microsoft headquartered?  ",
+                            "where is microsoft headquartered",
+                        )
+                    ],
+                )
+
+    def test_retrieval_strategy_must_implement_candidate_lookup(self):
+        with self.assertRaises(TypeError):
+            RetrievalStrategy()
+
     def test_ingest_requests_and_retrieve_active_memory(self):
         requests = [
             CorrectionRequest(
@@ -23,7 +113,11 @@ class UpdateDbTests(unittest.TestCase):
                 target_output="Seoul",
                 bad_output="Redmond",
                 paraphrases=["What city is Microsoft's headquarters in?"],
-                metadata={"subject": "Microsoft", "relation": "headquarters", "answer_type": "city"},
+                metadata={
+                    "subject": "Microsoft",
+                    "relation": "headquarters",
+                    "answer_type": "city",
+                },
             )
         ]
 
@@ -35,7 +129,9 @@ class UpdateDbTests(unittest.TestCase):
                 self.assertEqual(report.memory_records, 1)
                 self.assertEqual(db.counts()["active_memory"], 1)
 
-                edit, trace = db.retrieve_memory_edit("Where is Microsoft headquartered?")
+                edit, trace = db.retrieve_memory_edit(
+                    "Where is Microsoft headquartered?"
+                )
 
                 self.assertIsNotNone(edit)
                 self.assertTrue(trace["memory_triggered"])
@@ -43,16 +139,18 @@ class UpdateDbTests(unittest.TestCase):
                 self.assertEqual(edit.bad_output, "Redmond")
 
     def test_semantic_rerank_over_multiple_candidates(self):
-        # Regression: with a matcher active and >=2 prefilter candidates, the
-        # rerank must read each candidate's prompt from prompt_patterns, not a
-        # non-existent active_memory.prompt column.
+
         requests = [
             CorrectionRequest(
                 id=f"acme-{i}",
                 prompt=f"Where is Acme division {i} headquartered?",
                 kind="fact",
                 target_output=city,
-                metadata={"subject": f"Acme division {i}", "relation": "headquarters", "answer_type": "city"},
+                metadata={
+                    "subject": f"Acme division {i}",
+                    "relation": "headquarters",
+                    "answer_type": "city",
+                },
             )
             for i, city in enumerate(["Seoul", "Tokyo", "Paris"])
         ]
@@ -61,8 +159,10 @@ class UpdateDbTests(unittest.TestCase):
             db_path = Path(tmp) / "update.db"
             with UpdateDb.create(db_path) as db:
                 db.ingest_requests(requests, route="memory_store")
-                # A prompt that FTS-matches several stored records -> rerank runs.
-                edit, trace = db.retrieve_memory_edit("Where is Acme division 1 headquartered?")
+
+                edit, trace = db.retrieve_memory_edit(
+                    "Where is Acme division 1 headquartered?"
+                )
                 self.assertIsNotNone(edit)
                 self.assertEqual(edit.target_output, "Tokyo")
 
@@ -87,7 +187,9 @@ class UpdateDbTests(unittest.TestCase):
                 self.assertEqual(counts["memory_records"], 0)
                 self.assertEqual(counts["training_examples"], 1)
 
-                queued = db.conn.execute("SELECT objective, chosen, rejected FROM training_queue").fetchone()
+                queued = db.conn.execute(
+                    "SELECT objective, chosen, rejected FROM training_queue"
+                ).fetchone()
                 self.assertEqual(queued["objective"], "preference")
                 self.assertEqual(queued["chosen"], "Short, calm answer.")
 
@@ -99,7 +201,11 @@ class UpdateDbTests(unittest.TestCase):
                 kind="fact",
                 target_output="Seoul",
                 paraphrases=["What country is Microsoft now headquartered in?"],
-                metadata={"subject": "Microsoft", "relation": "headquarters", "answer_type": "city"},
+                metadata={
+                    "subject": "Microsoft",
+                    "relation": "headquarters",
+                    "answer_type": "city",
+                },
             )
         ]
 
@@ -107,7 +213,9 @@ class UpdateDbTests(unittest.TestCase):
             db_path = Path(tmp) / "update.db"
             with UpdateDb.create(db_path) as db:
                 db.ingest_requests(requests, route="memory_store")
-                edit, trace = db.retrieve_memory_edit("What country is Microsoft now headquartered in?")
+                edit, trace = db.retrieve_memory_edit(
+                    "What country is Microsoft now headquartered in?"
+                )
 
                 self.assertIsNone(edit)
                 self.assertFalse(trace["memory_triggered"])
