@@ -25,6 +25,17 @@ def _normalize_key(value: str) -> str:
     return re.sub(r"\s+", " ", value.casefold()).strip(" ?.")
 
 
+def _parse_utc_timestamp(value: str) -> datetime | None:
+
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
 def _infer_subject_relation(prompt: str) -> tuple[str, str]:
 
     cleaned = prompt.strip()
@@ -145,9 +156,68 @@ class MemoryRecord:
         return asdict(self)
 
 
+@dataclass(frozen=True)
+class MemoryLifecycleDecision:
+
+    record_id: str
+    active: bool
+    reason: str
+    as_of: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "record_id": self.record_id,
+            "active": self.active,
+            "reason": self.reason,
+            "as_of": self.as_of,
+        }
+
+
+class MemoryLifecyclePolicy:
+
+    def __init__(self, as_of: datetime | None = None) -> None:
+        current = as_of or datetime.now(timezone.utc)
+        self.as_of = current.astimezone(timezone.utc)
+
+    @property
+    def as_of_iso(self) -> str:
+        return self.as_of.isoformat().replace("+00:00", "Z")
+
+    def evaluate(self, record: MemoryRecord) -> MemoryLifecycleDecision:
+        if record.status != "active":
+            return self._decision(record, False, f"status_{record.status}")
+
+        if record.valid_from:
+            valid_from = _parse_utc_timestamp(record.valid_from)
+            if valid_from is None:
+                return self._decision(record, False, "invalid_valid_from")
+            if valid_from > self.as_of:
+                return self._decision(record, False, "not_started")
+
+        if record.valid_until:
+            valid_until = _parse_utc_timestamp(record.valid_until)
+            if valid_until is None:
+                return self._decision(record, False, "invalid_valid_until")
+            if valid_until <= self.as_of:
+                return self._decision(record, False, "expired")
+
+        return self._decision(record, True, "active")
+
+    def _decision(
+        self, record: MemoryRecord, active: bool, reason: str
+    ) -> MemoryLifecycleDecision:
+        return MemoryLifecycleDecision(record.id, active, reason, self.as_of_iso)
+
+
 class MemoryLedger:
-    def __init__(self, records: list[MemoryRecord]) -> None:
+    def __init__(
+        self,
+        records: list[MemoryRecord],
+        *,
+        lifecycle_policy: MemoryLifecyclePolicy | None = None,
+    ) -> None:
         self.records = records
+        self.lifecycle_policy = lifecycle_policy
 
     @classmethod
     def from_requests(cls, requests: list[CorrectionRequest]) -> "MemoryLedger":
@@ -165,8 +235,33 @@ class MemoryLedger:
 
         return cls([MemoryRecord.from_dict(row) for row in load_jsonl(path)])
 
-    def active_records(self) -> list[MemoryRecord]:
-        return [record for record in self.records if record.status == "active"]
+    def lifecycle_decisions(
+        self,
+        *,
+        as_of: datetime | None = None,
+    ) -> list[MemoryLifecycleDecision]:
+        policy = self._resolved_lifecycle_policy(as_of)
+        return [policy.evaluate(record) for record in self.records]
+
+    def lifecycle_report(self, *, as_of: datetime | None = None) -> dict[str, object]:
+        decisions = self.lifecycle_decisions(as_of=as_of)
+        return {
+            "as_of": (
+                decisions[0].as_of
+                if decisions
+                else self._resolved_lifecycle_policy(as_of).as_of_iso
+            ),
+            "active_count": sum(decision.active for decision in decisions),
+            "decisions": [decision.to_dict() for decision in decisions],
+        }
+
+    def active_records(self, *, as_of: datetime | None = None) -> list[MemoryRecord]:
+        decisions = self.lifecycle_decisions(as_of=as_of)
+        return [
+            record
+            for record, decision in zip(self.records, decisions)
+            if decision.active
+        ]
 
     def active_snapshot(self) -> list[MemoryRecord]:
         by_key: dict[tuple[str, str, str], MemoryRecord] = {}
@@ -230,6 +325,10 @@ class MemoryLedger:
             target / "active_memory.jsonl",
             (record.to_dict() for record in self.active_snapshot()),
         )
+        lifecycle_path = write_jsonl(
+            target / "memory_lifecycle.jsonl",
+            (decision.to_dict() for decision in self.lifecycle_decisions()),
+        )
         conflicts_path = write_json(target / "memory_conflicts.json", self.conflicts())
         index_path = write_json(target / "memory_index.json", self.exact_index())
         promotion_path = write_json(
@@ -238,7 +337,15 @@ class MemoryLedger:
         return {
             "memory_ledger": str(ledger_path),
             "active_memory": str(active_path),
+            "memory_lifecycle": str(lifecycle_path),
             "memory_conflicts": str(conflicts_path),
             "memory_index": str(index_path),
             "promotion_report": str(promotion_path),
         }
+
+    def _resolved_lifecycle_policy(
+        self, as_of: datetime | None
+    ) -> MemoryLifecyclePolicy:
+        if as_of is not None:
+            return MemoryLifecyclePolicy(as_of)
+        return self.lifecycle_policy or MemoryLifecyclePolicy()
