@@ -3,7 +3,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-
 PRONOUN_PATTERNS = [
     re.compile(r"\bit\b", re.IGNORECASE),
     re.compile(r"\bits\b", re.IGNORECASE),
@@ -22,22 +21,92 @@ class ResolvedQuery:
     reason: str | None = None
 
 
+@dataclass(frozen=True)
+class ConversationResolutionRecord:
+
+    original: str
+    rewritten: str
+    status: str
+    subject: str | None
+    reason: str | None
+    known_subjects: list[str]
+
+    @classmethod
+    def from_resolution(
+        cls,
+        resolution: ResolvedQuery,
+        subjects: list[str],
+    ) -> "ConversationResolutionRecord":
+        return cls(
+            original=resolution.original,
+            rewritten=resolution.rewritten,
+            status=resolution.status,
+            subject=resolution.subject,
+            reason=resolution.reason,
+            known_subjects=list(subjects),
+        )
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "original": self.original,
+            "rewritten": self.rewritten,
+            "status": self.status,
+            "subject": self.subject,
+            "reason": self.reason,
+            "known_subjects": self.known_subjects,
+        }
+
+
 class ConversationResolver:
     def __init__(self) -> None:
         self.subjects: list[str] = []
+        self._history: list[ConversationResolutionRecord] = []
 
     def observe_subject(self, subject: str) -> None:
         subject = subject.strip()
         if subject and subject not in self.subjects:
             self.subjects.append(subject)
 
+    @property
+    def history(self) -> list[ConversationResolutionRecord]:
+
+        return self._history
+
+    def clear_history(self) -> None:
+
+        self._history.clear()
+
+    def _record(self, resolution: ResolvedQuery) -> ResolvedQuery:
+        self._history.append(
+            ConversationResolutionRecord.from_resolution(resolution, self.subjects)
+        )
+        return resolution
+
     def resolve(self, query: str) -> ResolvedQuery:
         if not any(pattern.search(query) for pattern in PRONOUN_PATTERNS):
-            return ResolvedQuery(query, query, "unchanged", reason="No pronoun or contextual placeholder found.")
+            return self._record(
+                ResolvedQuery(
+                    query,
+                    query,
+                    "unchanged",
+                    reason="No pronoun or contextual placeholder found.",
+                )
+            )
         if not self.subjects:
-            return ResolvedQuery(query, query, "unresolved", reason="No prior subject is available.")
+            return self._record(
+                ResolvedQuery(
+                    query, query, "unresolved", reason="No prior subject is available."
+                )
+            )
         if len(self.subjects) > 1:
-            return ResolvedQuery(query, query, "ambiguous", reason="Multiple prior subjects are available.")
+            return self._record(
+                ResolvedQuery(
+                    query,
+                    query,
+                    "ambiguous",
+                    reason="Multiple prior subjects are available.",
+                )
+            )
 
         subject = self.subjects[0]
         rewritten = query
@@ -45,4 +114,6 @@ class ConversationResolver:
         rewritten = re.sub(r"\bit\b", subject, rewritten, flags=re.IGNORECASE)
         rewritten = re.sub(r"\bthat\b", subject, rewritten, flags=re.IGNORECASE)
         rewritten = rewritten.replace("그 회사", subject).replace("거기", subject)
-        return ResolvedQuery(query, rewritten, "resolved", subject=subject)
+        return self._record(
+            ResolvedQuery(query, rewritten, "resolved", subject=subject)
+        )
