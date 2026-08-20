@@ -47,7 +47,9 @@ class BenchmarkAdapterTests(unittest.TestCase):
                         "question": "Where is Microsoft headquartered?",
                     }
                 ],
-                "questions": ["What country is the city where Microsoft is headquartered in?"],
+                "questions": [
+                    "What country is the city where Microsoft is headquartered in?"
+                ],
                 "answer": "United States",
                 "new_answer": "South Korea",
             }
@@ -72,10 +74,15 @@ class BenchmarkAdapterTests(unittest.TestCase):
                         "question": "Where is Microsoft headquartered?",
                     }
                 ],
-                "questions": ["What country is the city where Microsoft is headquartered in?"],
+                "questions": [
+                    "What country is the city where Microsoft is headquartered in?"
+                ],
                 "new_answer": "South Korea",
                 "new_single_hops": [
-                    {"question": "Where is Microsoft headquartered?", "answer": "Seoul"},
+                    {
+                        "question": "Where is Microsoft headquartered?",
+                        "answer": "Seoul",
+                    },
                     {"question": "Which country is Seoul in?", "answer": "South Korea"},
                 ],
             }
@@ -126,6 +133,44 @@ class BenchmarkAdapterTests(unittest.TestCase):
 
         self.assertEqual(resolved.status, "ambiguous")
         self.assertEqual(resolved.rewritten, "Where is it headquartered?")
+
+
+class ConversationResolutionHistoryTests(unittest.TestCase):
+    def test_history_returns_an_immutable_snapshot(self):
+        resolver = ConversationResolver()
+        resolver.observe_subject("Microsoft")
+        resolver.resolve("Where is it headquartered?")
+
+        history = resolver.history
+
+        self.assertIsInstance(history, tuple)
+        with self.assertRaises(AttributeError):
+            history.append("not a resolution record")
+        self.assertEqual(len(resolver.history), 1)
+
+    def test_record_keeps_immutable_subjects_from_its_resolution_turn(self):
+        resolver = ConversationResolver()
+        resolver.observe_subject("Microsoft")
+        resolver.resolve("Where is it headquartered?")
+        resolver.observe_subject("Apple")
+
+        record = resolver.history[0]
+
+        self.assertEqual(record.known_subjects, ("Microsoft",))
+        with self.assertRaises(AttributeError):
+            record.known_subjects.append("Injected subject")
+        self.assertEqual(record.to_dict()["known_subjects"], ["Microsoft"])
+
+    def test_clear_history_keeps_the_conversation_subject(self):
+        resolver = ConversationResolver()
+        resolver.observe_subject("Microsoft")
+        resolver.resolve("Where is it headquartered?")
+
+        resolver.clear_history()
+        resolved = resolver.resolve("Where is it headquartered?")
+
+        self.assertEqual(resolved.status, "resolved")
+        self.assertEqual(len(resolver.history), 1)
 
 
 if __name__ == "__main__":
