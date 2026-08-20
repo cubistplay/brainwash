@@ -1,9 +1,9 @@
 import unittest
 
 try:
-    from tests.matcher_stub import use_keyword_matcher
+    from tests.matcher_stub import KeywordMatcher, use_keyword_matcher
 except ImportError:
-    from matcher_stub import use_keyword_matcher
+    from matcher_stub import KeywordMatcher, use_keyword_matcher
 
 from brainwash.algorithms.memory_edit import MemoryEdit, MemoryEditStore
 from brainwash.decomposition import (
@@ -19,6 +19,7 @@ from brainwash.decomposition import (
     SupportHopPlanner,
     SupportKnowledgeStore,
 )
+from brainwash.semantic import set_matcher
 
 setUpModule, tearDownModule = use_keyword_matcher()
 
@@ -45,6 +46,41 @@ class ScriptedDynamicPlanner:
         return self.actions.pop(0)
 
 
+class FixedScoreMatcher:
+    def answer_type(self, question):
+        return None
+
+    def similarity(self, query, candidates):
+        return [0.93] * len(candidates)
+
+
+class SupportRetrievalTraceTests(unittest.TestCase):
+    def tearDown(self):
+        set_matcher(KeywordMatcher())
+
+    def test_semantic_trace_preserves_the_matcher_score(self):
+        set_matcher(FixedScoreMatcher())
+        store = SupportKnowledgeStore([("Which city hosts Acme?", "Seoul")])
+
+        trace = store.retrieve_with_trace("Where is Acme based?")
+
+        self.assertTrue(trace.matched)
+        self.assertEqual(trace.answer, "Seoul")
+        self.assertEqual(trace.source, "semantic")
+        self.assertEqual(trace.score, 0.93)
+        self.assertEqual(store.retrieve("Where is Acme based?"), "Seoul")
+
+    def test_batch_trace_keeps_one_normalized_record_per_question(self):
+        store = SupportKnowledgeStore([("Where is Acme headquartered?", "Seoul")])
+
+        traces = store.retrieve_many_with_trace(["Where is Acme headquartered?", "zz"])
+
+        self.assertEqual([trace.answer for trace in traces], ["Seoul", None])
+        self.assertEqual(traces[0].source, "exact")
+        self.assertEqual(traces[0].normalized_query, "where is acme headquartered")
+        self.assertEqual(traces[1].reason, "not enough query tokens")
+
+
 class DecompositionTests(unittest.TestCase):
     def test_executor_uses_memory_before_support_store(self):
         memory = MemoryEditStore(
@@ -53,7 +89,11 @@ class DecompositionTests(unittest.TestCase):
                     id="ms-hq",
                     prompt="Where is Microsoft headquartered?",
                     target_output="Seoul",
-                    metadata={"subject": "Microsoft", "relation": "headquarters", "answer_type": "city"},
+                    metadata={
+                        "subject": "Microsoft",
+                        "relation": "headquarters",
+                        "answer_type": "city",
+                    },
                 )
             ]
         )
@@ -73,17 +113,20 @@ class DecompositionTests(unittest.TestCase):
             planner="unit",
         )
 
-        result = MemoryFirstPlanExecutor(memory, support_store=support).answer(plan.question, StaticPlanner(plan))
+        result = MemoryFirstPlanExecutor(memory, support_store=support).answer(
+            plan.question, StaticPlanner(plan)
+        )
 
         self.assertEqual(result.answer, "South Korea")
         self.assertTrue(result.memory_used)
         self.assertEqual(result.steps[0]["source"], "memory_store")
         self.assertEqual(result.steps[0]["answer"], "Seoul")
-        self.assertEqual(result.steps[1]["rendered_query"], "Which country is Seoul in?")
+        self.assertEqual(
+            result.steps[1]["rendered_query"], "Which country is Seoul in?"
+        )
 
     def test_json_planner_accepts_llm_style_plan(self):
-        planner = JsonPlanner(
-            lambda _question: """
+        planner = JsonPlanner(lambda _question: """
             {
               "answer_type": "country",
               "steps": [
@@ -92,8 +135,7 @@ class DecompositionTests(unittest.TestCase):
               ],
               "final_answer_from": "s2"
             }
-            """
-        )
+            """)
 
         plan = planner.plan("What country is Microsoft now headquartered in?")
 
@@ -104,9 +146,14 @@ class DecompositionTests(unittest.TestCase):
     def test_support_hop_planner_builds_mquake_style_plan(self):
         cases = [
             {
-                "questions": ["What country is the city where Microsoft is headquartered in?"],
+                "questions": [
+                    "What country is the city where Microsoft is headquartered in?"
+                ],
                 "new_single_hops": [
-                    {"question": "Where is Microsoft headquartered?", "answer": "Seoul"},
+                    {
+                        "question": "Where is Microsoft headquartered?",
+                        "answer": "Seoul",
+                    },
                     {"question": "Which country is Seoul in?", "answer": "South Korea"},
                 ],
             }
@@ -117,7 +164,11 @@ class DecompositionTests(unittest.TestCase):
                     id="ms-hq",
                     prompt="Where is Microsoft headquartered?",
                     target_output="Seoul",
-                    metadata={"subject": "Microsoft", "relation": "headquarters", "answer_type": "city"},
+                    metadata={
+                        "subject": "Microsoft",
+                        "relation": "headquarters",
+                        "answer_type": "city",
+                    },
                 )
             ]
         )
@@ -140,7 +191,11 @@ class DecompositionTests(unittest.TestCase):
                     id="ms-hq",
                     prompt="Where is Microsoft headquartered?",
                     target_output="Seoul",
-                    metadata={"subject": "Microsoft", "relation": "headquarters", "answer_type": "city"},
+                    metadata={
+                        "subject": "Microsoft",
+                        "relation": "headquarters",
+                        "answer_type": "city",
+                    },
                 )
             ]
         )
@@ -163,7 +218,11 @@ class DecompositionTests(unittest.TestCase):
                     id="ms-hq",
                     prompt="Where is Microsoft headquartered?",
                     target_output="Seoul",
-                    metadata={"subject": "Microsoft", "relation": "headquarters", "answer_type": "city"},
+                    metadata={
+                        "subject": "Microsoft",
+                        "relation": "headquarters",
+                        "answer_type": "city",
+                    },
                 )
             ]
         )
@@ -182,7 +241,9 @@ class DecompositionTests(unittest.TestCase):
             }
             """
 
-        planner = OAuthCliPlanner(HybridMemoryRetriever(memory), complete_func=fake_complete)
+        planner = OAuthCliPlanner(
+            HybridMemoryRetriever(memory), complete_func=fake_complete
+        )
 
         plan = planner.plan("What country is Microsoft now headquartered in?")
 
@@ -207,20 +268,49 @@ class DecompositionTests(unittest.TestCase):
                 ("Which company is Chromecast produced by?", "Google"),
                 ("What language does Akira Toriyama speak?", "Japanese"),
                 ("Where was Samsung Electronics founded?", "Seoul"),
-                ("What is the name of the current head of state in Ghana?", "Nana Akufo-Addo"),
+                (
+                    "What is the name of the current head of state in Ghana?",
+                    "Nana Akufo-Addo",
+                ),
             ]
         )
 
-        self.assertEqual(support.retrieve("Where was Charles Sturridge born?"), "London")
-        self.assertEqual(support.retrieve("What is the occupation of Benozzo Gozzoli?"), "painter")
-        self.assertEqual(support.retrieve("What sport does KK Crvena Zvezda play?"), "basketball")
+        self.assertEqual(
+            support.retrieve("Where was Charles Sturridge born?"), "London"
+        )
+        self.assertEqual(
+            support.retrieve("What is the occupation of Benozzo Gozzoli?"), "painter"
+        )
+        self.assertEqual(
+            support.retrieve("What sport does KK Crvena Zvezda play?"), "basketball"
+        )
         self.assertEqual(support.retrieve("Who developed Crysis 2?"), "Crytek")
-        self.assertEqual(support.retrieve("Who is the manufacturer of Chromecast?"), "Google")
-        self.assertEqual(support.retrieve("What language can Akira Toriyama speak, write or sign?"), "Japanese")
-        self.assertEqual(support.retrieve("Which place served as the headquarters of Samsung Electronics?"), "Seoul")
-        self.assertEqual(support.retrieve("In what city is Samsung Electronics headquartered?"), "Seoul")
-        self.assertIsNone(support.retrieve("Where was the Chevrolet Astro manufactured by Samsung Electronics?"))
-        self.assertEqual(support.retrieve("Who holds the highest office of Ghana?"), "Nana Akufo-Addo")
+        self.assertEqual(
+            support.retrieve("Who is the manufacturer of Chromecast?"), "Google"
+        )
+        self.assertEqual(
+            support.retrieve("What language can Akira Toriyama speak, write or sign?"),
+            "Japanese",
+        )
+        self.assertEqual(
+            support.retrieve(
+                "Which place served as the headquarters of Samsung Electronics?"
+            ),
+            "Seoul",
+        )
+        self.assertEqual(
+            support.retrieve("In what city is Samsung Electronics headquartered?"),
+            "Seoul",
+        )
+        self.assertIsNone(
+            support.retrieve(
+                "Where was the Chevrolet Astro manufactured by Samsung Electronics?"
+            )
+        )
+        self.assertEqual(
+            support.retrieve("Who holds the highest office of Ghana?"),
+            "Nana Akufo-Addo",
+        )
 
     def test_executor_uses_hybrid_memory_for_step_paraphrases(self):
         memory = MemoryEditStore(
@@ -229,18 +319,28 @@ class DecompositionTests(unittest.TestCase):
                     id="uk-head",
                     prompt="What is the name of the current head of state in United Kingdom?",
                     target_output="Emmerson Mnangagwa",
-                    metadata={"subject": "United Kingdom", "relation": "P35", "answer_type": "person"},
+                    metadata={
+                        "subject": "United Kingdom",
+                        "relation": "P35",
+                        "answer_type": "person",
+                    },
                 )
             ]
         )
         plan = DecompositionPlan(
             question="Who is the head of state of United Kingdom?",
-            steps=(DecompositionStep(id="s1", query="Who is the head of state of United Kingdom?"),),
+            steps=(
+                DecompositionStep(
+                    id="s1", query="Who is the head of state of United Kingdom?"
+                ),
+            ),
             final_answer_from="s1",
             planner="unit",
         )
 
-        result = MemoryFirstPlanExecutor(memory).answer(plan.question, StaticPlanner(plan))
+        result = MemoryFirstPlanExecutor(memory).answer(
+            plan.question, StaticPlanner(plan)
+        )
 
         self.assertEqual(result.answer, "Emmerson Mnangagwa")
         self.assertTrue(result.memory_used)
@@ -253,18 +353,28 @@ class DecompositionTests(unittest.TestCase):
                     id="london-continent",
                     prompt="Which continent is London located in?",
                     target_output="Eurasia",
-                    metadata={"subject": "London", "relation": "continent", "answer_type": "city"},
+                    metadata={
+                        "subject": "London",
+                        "relation": "continent",
+                        "answer_type": "city",
+                    },
                 )
             ]
         )
         plan = DecompositionPlan(
             question="Which continent is London located in?",
-            steps=(DecompositionStep(id="s1", query="Which continent is London located in?"),),
+            steps=(
+                DecompositionStep(
+                    id="s1", query="Which continent is London located in?"
+                ),
+            ),
             final_answer_from="s1",
             planner="unit",
         )
 
-        result = MemoryFirstPlanExecutor(memory).answer(plan.question, StaticPlanner(plan))
+        result = MemoryFirstPlanExecutor(memory).answer(
+            plan.question, StaticPlanner(plan)
+        )
 
         self.assertEqual(result.answer, "Eurasia")
         self.assertTrue(result.memory_used)
@@ -280,18 +390,24 @@ class DecompositionTests(unittest.TestCase):
                 )
             ]
         )
-        support = SupportKnowledgeStore([("Where was Samsung Electronics founded?", "Seoul")])
+        support = SupportKnowledgeStore(
+            [("Where was Samsung Electronics founded?", "Seoul")]
+        )
         plan = DecompositionPlan(
             question="Where was the Chevrolet Astro manufactured?",
             steps=(
-                DecompositionStep(id="s1", query="Which company is Chevrolet Astro produced by?"),
+                DecompositionStep(
+                    id="s1", query="Which company is Chevrolet Astro produced by?"
+                ),
                 DecompositionStep(id="s2", query="Where was {{s1.answer}} founded?"),
             ),
             final_answer_from="s2",
             planner="unit",
         )
 
-        result = MemoryFirstPlanExecutor(memory, support_store=support).answer(plan.question, StaticPlanner(plan))
+        result = MemoryFirstPlanExecutor(memory, support_store=support).answer(
+            plan.question, StaticPlanner(plan)
+        )
 
         self.assertEqual(result.answer, "Seoul")
         self.assertEqual(result.steps[1]["source"], "support_store")
@@ -309,12 +425,19 @@ class DecompositionTests(unittest.TestCase):
         )
         plan = DecompositionPlan(
             question="Where was the Chevrolet Astro manufactured?",
-            steps=(DecompositionStep(id="s1", query="In what city was the Chevrolet Astro manufactured by Samsung Electronics?"),),
+            steps=(
+                DecompositionStep(
+                    id="s1",
+                    query="In what city was the Chevrolet Astro manufactured by Samsung Electronics?",
+                ),
+            ),
             final_answer_from="s1",
             planner="unit",
         )
 
-        result = MemoryFirstPlanExecutor(memory).answer(plan.question, StaticPlanner(plan))
+        result = MemoryFirstPlanExecutor(memory).answer(
+            plan.question, StaticPlanner(plan)
+        )
 
         self.assertEqual(result.mode, "decomposition_failed")
         self.assertFalse(result.memory_used)
@@ -326,21 +449,31 @@ class DecompositionTests(unittest.TestCase):
                     id="google-ceo",
                     prompt="Who is the chief executive officer of Google?",
                     target_output="Lakshmi Mittal",
-                    metadata={"subject": "Google", "relation": "P169", "answer_type": "person"},
+                    metadata={
+                        "subject": "Google",
+                        "relation": "P169",
+                        "answer_type": "person",
+                    },
                 )
             ]
         )
         plan = DecompositionPlan(
             question="Who holds the CEO position at the manufacturer of Chromecast?",
             steps=(
-                DecompositionStep(id="s1", query="Who is the chief executive officer of Google?"),
-                DecompositionStep(id="s2", query="Which organization manufactures Chromecast?"),
+                DecompositionStep(
+                    id="s1", query="Who is the chief executive officer of Google?"
+                ),
+                DecompositionStep(
+                    id="s2", query="Which organization manufactures Chromecast?"
+                ),
             ),
             final_answer_from="s1",
             planner="unit",
         )
 
-        result = MemoryFirstPlanExecutor(memory).answer(plan.question, StaticPlanner(plan))
+        result = MemoryFirstPlanExecutor(memory).answer(
+            plan.question, StaticPlanner(plan)
+        )
 
         self.assertEqual(result.answer, "Lakshmi Mittal")
         self.assertEqual(len(result.steps), 1)
@@ -356,15 +489,29 @@ class DecompositionTests(unittest.TestCase):
                 )
             ]
         )
-        support = SupportKnowledgeStore([("What is the name of the current head of state in Ghana?", "Nana Akufo-Addo")])
+        support = SupportKnowledgeStore(
+            [
+                (
+                    "What is the name of the current head of state in Ghana?",
+                    "Nana Akufo-Addo",
+                )
+            ]
+        )
         plan = DecompositionPlan(
             question="What is the name of the current head of state in Ghana?",
-            steps=(DecompositionStep(id="s1", query="What is the name of the current head of state in Ghana?"),),
+            steps=(
+                DecompositionStep(
+                    id="s1",
+                    query="What is the name of the current head of state in Ghana?",
+                ),
+            ),
             final_answer_from="s1",
             planner="unit",
         )
 
-        result = MemoryFirstPlanExecutor(memory, support_store=support).answer(plan.question, StaticPlanner(plan))
+        result = MemoryFirstPlanExecutor(memory, support_store=support).answer(
+            plan.question, StaticPlanner(plan)
+        )
 
         self.assertEqual(result.answer, "Nana Akufo-Addo")
         self.assertEqual(result.steps[0]["source"], "support_store")
@@ -376,19 +523,37 @@ class DecompositionTests(unittest.TestCase):
                     id="uk-head-state",
                     prompt="What is the name of the current head of state in United Kingdom?",
                     target_output="Emmerson Mnangagwa",
-                    metadata={"subject": "United Kingdom", "relation": "P35", "answer_type": "person"},
+                    metadata={
+                        "subject": "United Kingdom",
+                        "relation": "P35",
+                        "answer_type": "person",
+                    },
                 )
             ]
         )
-        support = SupportKnowledgeStore([("Which city serves as the seat of government for United Kingdom?", "Rupnagar")])
+        support = SupportKnowledgeStore(
+            [
+                (
+                    "Which city serves as the seat of government for United Kingdom?",
+                    "Rupnagar",
+                )
+            ]
+        )
         plan = DecompositionPlan(
             question="In which city is the seat of government located for United Kingdom?",
-            steps=(DecompositionStep(id="s1", query="In which city is the seat of government located for United Kingdom?"),),
+            steps=(
+                DecompositionStep(
+                    id="s1",
+                    query="In which city is the seat of government located for United Kingdom?",
+                ),
+            ),
             final_answer_from="s1",
             planner="unit",
         )
 
-        result = MemoryFirstPlanExecutor(memory, support_store=support).answer(plan.question, StaticPlanner(plan))
+        result = MemoryFirstPlanExecutor(memory, support_store=support).answer(
+            plan.question, StaticPlanner(plan)
+        )
 
         self.assertEqual(result.answer, "Rupnagar")
         self.assertEqual(result.steps[0]["source"], "support_store")
@@ -400,24 +565,41 @@ class DecompositionTests(unittest.TestCase):
                     id="sweden-head",
                     prompt="What is the name of the current head of the Sweden government?",
                     target_output="Gro Harlem Brundtland",
-                    metadata={"subject": "Sweden", "relation": "head_of_government", "answer_type": "person"},
+                    metadata={
+                        "subject": "Sweden",
+                        "relation": "head_of_government",
+                        "answer_type": "person",
+                    },
                 )
             ]
         )
-        support = SupportKnowledgeStore([("What is the country of citizenship of Stig Blomqvist?", "Sweden")])
+        support = SupportKnowledgeStore(
+            [("What is the country of citizenship of Stig Blomqvist?", "Sweden")]
+        )
         plan = DecompositionPlan(
             question="Who is the current head of government where Stig Blomqvist is a citizen?",
             answer_type="person",
             steps=(
-                DecompositionStep(id="s1", query="What is the country of citizenship of Stig Blomqvist?"),
-                DecompositionStep(id="s2", query="What is the name of the current head of the {{s1.answer}} government?"),
-                DecompositionStep(id="s3", query="In which country does {{s2.answer}} serve as head of government?"),
+                DecompositionStep(
+                    id="s1",
+                    query="What is the country of citizenship of Stig Blomqvist?",
+                ),
+                DecompositionStep(
+                    id="s2",
+                    query="What is the name of the current head of the {{s1.answer}} government?",
+                ),
+                DecompositionStep(
+                    id="s3",
+                    query="In which country does {{s2.answer}} serve as head of government?",
+                ),
             ),
             final_answer_from="s3",
             planner="unit",
         )
 
-        result = MemoryFirstPlanExecutor(memory, support_store=support).answer(plan.question, StaticPlanner(plan))
+        result = MemoryFirstPlanExecutor(memory, support_store=support).answer(
+            plan.question, StaticPlanner(plan)
+        )
 
         self.assertEqual(result.answer, "Gro Harlem Brundtland")
         self.assertEqual(len(result.steps), 2)
@@ -431,16 +613,30 @@ class DecompositionTests(unittest.TestCase):
                     id="work",
                     prompt="What is Paul Ralph Ehrlich's notable work?",
                     target_output="Magnum, P.I.",
-                    metadata={"subject": "Paul Ralph Ehrlich", "relation": "notable_work", "answer_type": "work"},
+                    metadata={
+                        "subject": "Paul Ralph Ehrlich",
+                        "relation": "notable_work",
+                        "answer_type": "work",
+                    },
                 )
             ]
         )
-        support = SupportKnowledgeStore([("What language was Magnum, P.I. written in?", "Sanskrit")])
+        support = SupportKnowledgeStore(
+            [("What language was Magnum, P.I. written in?", "Sanskrit")]
+        )
         planner = ScriptedDynamicPlanner(
             [
-                DynamicEvidenceAction(action="ask", query="What is Paul Ralph Ehrlich's notable work?"),
-                DynamicEvidenceAction(action="ask", query="What language was {{s1.answer}} written in?"),
-                DynamicEvidenceAction(action="answer", answer_from="s2", reason="language slot is satisfied"),
+                DynamicEvidenceAction(
+                    action="ask", query="What is Paul Ralph Ehrlich's notable work?"
+                ),
+                DynamicEvidenceAction(
+                    action="ask", query="What language was {{s1.answer}} written in?"
+                ),
+                DynamicEvidenceAction(
+                    action="answer",
+                    answer_from="s2",
+                    reason="language slot is satisfied",
+                ),
             ]
         )
 
@@ -452,7 +648,10 @@ class DecompositionTests(unittest.TestCase):
         self.assertEqual(result.answer, "Sanskrit")
         self.assertTrue(result.memory_used)
         self.assertEqual(result.steps[0]["answer"], "Magnum, P.I.")
-        self.assertEqual(result.steps[1]["rendered_query"], "What language was Magnum, P.I. written in?")
+        self.assertEqual(
+            result.steps[1]["rendered_query"],
+            "What language was Magnum, P.I. written in?",
+        )
         self.assertEqual(planner.contexts[1]["evidence"][0]["answer"], "Magnum, P.I.")
 
     def test_dynamic_executor_can_stop_from_existing_evidence(self):
@@ -462,16 +661,32 @@ class DecompositionTests(unittest.TestCase):
                     id="sweden-head",
                     prompt="What is the name of the current head of the Sweden government?",
                     target_output="Gro Harlem Brundtland",
-                    metadata={"subject": "Sweden", "relation": "head_of_government", "answer_type": "person"},
+                    metadata={
+                        "subject": "Sweden",
+                        "relation": "head_of_government",
+                        "answer_type": "person",
+                    },
                 )
             ]
         )
-        support = SupportKnowledgeStore([("What is the country of citizenship of Stig Blomqvist?", "Sweden")])
+        support = SupportKnowledgeStore(
+            [("What is the country of citizenship of Stig Blomqvist?", "Sweden")]
+        )
         planner = ScriptedDynamicPlanner(
             [
-                DynamicEvidenceAction(action="ask", query="What is the country of citizenship of Stig Blomqvist?"),
-                DynamicEvidenceAction(action="ask", query="What is the name of the current head of the {{s1.answer}} government?"),
-                DynamicEvidenceAction(action="answer", answer_from="s2", reason="person answer satisfies the asked slot"),
+                DynamicEvidenceAction(
+                    action="ask",
+                    query="What is the country of citizenship of Stig Blomqvist?",
+                ),
+                DynamicEvidenceAction(
+                    action="ask",
+                    query="What is the name of the current head of the {{s1.answer}} government?",
+                ),
+                DynamicEvidenceAction(
+                    action="answer",
+                    answer_from="s2",
+                    reason="person answer satisfies the asked slot",
+                ),
             ]
         )
 
@@ -492,7 +707,11 @@ class DecompositionTests(unittest.TestCase):
                     id="ms-hq",
                     prompt="Where is Microsoft headquartered?",
                     target_output="Seoul",
-                    metadata={"subject": "Microsoft", "relation": "headquarters", "answer_type": "city"},
+                    metadata={
+                        "subject": "Microsoft",
+                        "relation": "headquarters",
+                        "answer_type": "city",
+                    },
                 )
             ]
         )
@@ -504,7 +723,9 @@ class DecompositionTests(unittest.TestCase):
                     query="What country is Seoul in?",
                     reason="Use the memory candidate headquarters city as the intermediate entity.",
                 ),
-                DynamicEvidenceAction(action="answer", answer_from="s1", answer_type="country"),
+                DynamicEvidenceAction(
+                    action="answer", answer_from="s1", answer_type="country"
+                ),
             ]
         )
 
@@ -526,7 +747,11 @@ class DecompositionTests(unittest.TestCase):
                     id="ms-hq",
                     prompt="Where is Microsoft headquartered?",
                     target_output="Seoul",
-                    metadata={"subject": "Microsoft", "relation": "headquarters", "answer_type": "city"},
+                    metadata={
+                        "subject": "Microsoft",
+                        "relation": "headquarters",
+                        "answer_type": "city",
+                    },
                 )
             ]
         )
@@ -541,7 +766,9 @@ class DecompositionTests(unittest.TestCase):
             ]
         )
 
-        result = DynamicEvidenceExecutor(memory).answer("Where is Microsoft headquartered?", planner)
+        result = DynamicEvidenceExecutor(memory).answer(
+            "Where is Microsoft headquartered?", planner
+        )
 
         self.assertEqual(result.answer, "Seoul")
         self.assertTrue(result.memory_used)
@@ -554,11 +781,17 @@ class DecompositionTests(unittest.TestCase):
                     id="astro-producer",
                     prompt="Which company is Chevrolet Astro produced by?",
                     target_output="Samsung Electronics",
-                    metadata={"subject": "Chevrolet Astro", "relation": "producer", "answer_type": "organization"},
+                    metadata={
+                        "subject": "Chevrolet Astro",
+                        "relation": "producer",
+                        "answer_type": "organization",
+                    },
                 )
             ]
         )
-        support = SupportKnowledgeStore([("Where was Samsung Electronics founded?", "Seoul")])
+        support = SupportKnowledgeStore(
+            [("Where was Samsung Electronics founded?", "Seoul")]
+        )
         planner = ScriptedDynamicPlanner(
             [
                 DynamicEvidenceAction(
@@ -566,8 +799,12 @@ class DecompositionTests(unittest.TestCase):
                     query="What city was the Chevrolet Astro manufactured in?",
                     reason="No evidence directly provides the manufacturing city.",
                 ),
-                DynamicEvidenceAction(action="ask", query="Where was {{s1.answer}} founded?"),
-                DynamicEvidenceAction(action="answer", answer_from="s2", answer_type="city"),
+                DynamicEvidenceAction(
+                    action="ask", query="Where was {{s1.answer}} founded?"
+                ),
+                DynamicEvidenceAction(
+                    action="answer", answer_from="s2", answer_type="city"
+                ),
             ]
         )
 
@@ -580,7 +817,9 @@ class DecompositionTests(unittest.TestCase):
         self.assertTrue(result.memory_used)
         self.assertEqual(result.steps[0]["source"], "memory_store")
         self.assertEqual(result.steps[0]["answer"], "Samsung Electronics")
-        self.assertEqual(result.steps[1]["rendered_query"], "Where was Samsung Electronics founded?")
+        self.assertEqual(
+            result.steps[1]["rendered_query"], "Where was Samsung Electronics founded?"
+        )
 
     def test_dynamic_executor_stops_when_step_answer_type_matches_target(self):
         memory = MemoryEditStore(
@@ -589,11 +828,17 @@ class DecompositionTests(unittest.TestCase):
                     id="astro-producer",
                     prompt="Which company is Chevrolet Astro produced by?",
                     target_output="Samsung Electronics",
-                    metadata={"subject": "Chevrolet Astro", "relation": "producer", "answer_type": "organization"},
+                    metadata={
+                        "subject": "Chevrolet Astro",
+                        "relation": "producer",
+                        "answer_type": "organization",
+                    },
                 )
             ]
         )
-        support = SupportKnowledgeStore([("Where was Samsung Electronics founded?", "Seoul")])
+        support = SupportKnowledgeStore(
+            [("Where was Samsung Electronics founded?", "Seoul")]
+        )
         planner = ScriptedDynamicPlanner(
             [
                 DynamicEvidenceAction(
@@ -620,7 +865,9 @@ class DecompositionTests(unittest.TestCase):
         self.assertEqual(result.plan["final_answer_from"], "s1")
 
     def test_dynamic_action_parses_string_null_answer_type_as_none(self):
-        action = DynamicEvidenceAction.from_dict({"action": "ask", "query": "What city is X in?", "answer_type": "null"})
+        action = DynamicEvidenceAction.from_dict(
+            {"action": "ask", "query": "What city is X in?", "answer_type": "null"}
+        )
 
         self.assertIsNone(action.answer_type)
 
