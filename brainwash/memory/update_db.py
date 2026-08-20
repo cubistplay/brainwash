@@ -3,17 +3,21 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from hashlib import sha1
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
-from brainwash.algorithms.memory_edit import MemoryEdit, MemoryEditStore, MemoryPatchResult
+from brainwash.algorithms.memory_edit import (
+    MemoryEdit,
+    MemoryEditStore,
+    MemoryPatchResult,
+)
 from brainwash.eval.harness import build_eval_cases
 from brainwash.memory.ledger import MemoryLedger, MemoryRecord
 from brainwash.schema import AlgorithmName, CorrectionRequest
 from brainwash.semantic import get_matcher
-
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 TOKEN_RE = re.compile(r"\w+", re.UNICODE)
@@ -60,6 +64,159 @@ class UpdateDbIngestReport:
         }
 
 
+@dataclass(frozen=True)
+class RetrievalCandidate:
+    """One prefiltered active-memory candidate and the route that found it."""
+
+    route: str
+    row: sqlite3.Row
+    score: float
+
+
+class RetrievalStrategy(ABC):
+    """Collect candidates for one retrieval route without selecting an answer.
+
+    Strategies deliberately own only SQL prefiltering and their initial lexical
+    score.  ``UpdateDb`` retains semantic reranking, answer-type validation,
+    candidate selection, and audit logging so those policies are identical for
+    every route.
+    """
+
+    route: str
+
+    @abstractmethod
+    def find(
+        self,
+        connection: sqlite3.Connection,
+        prompt: str,
+        normalized_prompt: str,
+    ) -> list[RetrievalCandidate]:
+        """Return candidates for this route in database priority order."""
+
+
+class ExactRetrievalStrategy(RetrievalStrategy):
+    route = "exact"
+
+    def find(
+        self,
+        connection: sqlite3.Connection,
+        _prompt: str,
+        normalized_prompt: str,
+    ) -> list[RetrievalCandidate]:
+        rows = connection.execute(
+            """
+            SELECT mr.*
+            FROM prompt_patterns pp
+            JOIN active_memory mr ON mr.id = pp.memory_id
+            WHERE pp.pattern_type = 'exact' AND pp.pattern_key = ?
+            ORDER BY mr.priority DESC, mr.confidence DESC, mr.created_at DESC
+            """,
+            (normalized_prompt,),
+        ).fetchall()
+        return [RetrievalCandidate(self.route, row, 1.0) for row in rows]
+
+
+class AliasRetrievalStrategy(RetrievalStrategy):
+    route = "alias"
+
+    def find(
+        self,
+        connection: sqlite3.Connection,
+        prompt: str,
+        normalized_prompt: str,
+    ) -> list[RetrievalCandidate]:
+        rows = connection.execute(
+            """
+            SELECT mr.*
+            FROM aliases a
+            JOIN active_memory mr ON mr.subject_key = a.subject_key
+            WHERE instr(?, a.alias_key) > 0
+            ORDER BY mr.priority DESC, mr.confidence DESC, mr.created_at DESC
+            """,
+            (normalized_prompt,),
+        ).fetchall()
+        return [
+            RetrievalCandidate(
+                self.route,
+                row,
+                (
+                    0.92
+                    if _relation_signal_matches(prompt, str(row["relation"]))
+                    else 0.68
+                ),
+            )
+            for row in rows
+        ]
+
+
+class PatternRetrievalStrategy(RetrievalStrategy):
+    route = "pattern"
+
+    def find(
+        self,
+        connection: sqlite3.Connection,
+        _prompt: str,
+        normalized_prompt: str,
+    ) -> list[RetrievalCandidate]:
+        rows = connection.execute("""
+            SELECT mr.*, pp.pattern_key
+            FROM prompt_patterns pp
+            JOIN active_memory mr ON mr.id = pp.memory_id
+            WHERE pp.pattern_type IN ('phrase', 'exact')
+            ORDER BY mr.priority DESC, mr.confidence DESC, mr.created_at DESC
+            """).fetchall()
+        return [
+            RetrievalCandidate(self.route, row, 0.9)
+            for row in rows
+            if (pattern_key := str(row["pattern_key"]))
+            and pattern_key in normalized_prompt
+        ]
+
+
+class FullTextRetrievalStrategy(RetrievalStrategy):
+    route = "fts"
+
+    def find(
+        self,
+        connection: sqlite3.Connection,
+        prompt: str,
+        _normalized_prompt: str,
+    ) -> list[RetrievalCandidate]:
+        try:
+            rows = connection.execute(
+                """
+                SELECT mr.*, bm25(memory_fts) AS rank
+                FROM memory_fts
+                JOIN active_memory mr ON mr.id = memory_fts.memory_id
+                WHERE memory_fts MATCH ?
+                ORDER BY rank
+                LIMIT 5
+                """,
+                (_fts_query(prompt),),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        return [
+            RetrievalCandidate(
+                self.route,
+                row,
+                max(0.0, min(0.68, 0.68 / (1.0 + abs(float(row["rank"] or 0.0))))),
+            )
+            for row in rows
+        ]
+
+
+def default_retrieval_strategies() -> tuple[RetrievalStrategy, ...]:
+    """Return the established exact → alias → pattern → FTS lookup order."""
+
+    return (
+        ExactRetrievalStrategy(),
+        AliasRetrievalStrategy(),
+        PatternRetrievalStrategy(),
+        FullTextRetrievalStrategy(),
+    )
+
+
 class UpdateDb:
     """SQLite-backed operational store for BRAINWASH update artifacts.
 
@@ -68,12 +225,22 @@ class UpdateDb:
     Memory Store records, eval gates, training candidates, and retrieval traces.
     """
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        retrieval_strategies: Sequence[RetrievalStrategy] | None = None,
+    ) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(self.path))
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
+        self.retrieval_strategies = tuple(
+            default_retrieval_strategies()
+            if retrieval_strategies is None
+            else retrieval_strategies
+        )
 
     def close(self) -> None:
         self.conn.close()
@@ -90,8 +257,13 @@ class UpdateDb:
         self.conn.commit()
 
     @classmethod
-    def create(cls, path: str | Path) -> "UpdateDb":
-        db = cls(path)
+    def create(
+        cls,
+        path: str | Path,
+        *,
+        retrieval_strategies: Sequence[RetrievalStrategy] | None = None,
+    ) -> "UpdateDb":
+        db = cls(path, retrieval_strategies=retrieval_strategies)
         db.initialize()
         return db
 
@@ -103,7 +275,9 @@ class UpdateDb:
         many_min: int = 300,
     ) -> UpdateDbIngestReport:
         self.initialize()
-        route_value = route.value if isinstance(route, AlgorithmName) else str(route or "auto")
+        route_value = (
+            route.value if isinstance(route, AlgorithmName) else str(route or "auto")
+        )
         for request in requests:
             self._upsert_correction_request(request)
             self._insert_routing_decision_if_present(request, route_value)
@@ -112,7 +286,9 @@ class UpdateDb:
         ledger = MemoryLedger.from_requests(memory_requests)
         memory_count = self.ingest_memory_records(ledger.records)
         eval_count = self.ingest_eval_cases(requests)
-        training_count = self.ingest_training_examples(requests, route_value=route_value, many_min=many_min)
+        training_count = self.ingest_training_examples(
+            requests, route_value=route_value, many_min=many_min
+        )
         self.refresh_memory_fts()
         self.conn.commit()
         return UpdateDbIngestReport(
@@ -142,7 +318,11 @@ class UpdateDb:
         correction_count = 0
         eval_count = 0
         training_count = 0
-        route_value = route.value if isinstance(route, AlgorithmName) else str(route or "artifact_import")
+        route_value = (
+            route.value
+            if isinstance(route, AlgorithmName)
+            else str(route or "artifact_import")
+        )
 
         if requests is not None:
             report = self.ingest_requests(requests, route=route_value)
@@ -152,7 +332,9 @@ class UpdateDb:
 
         ledger_path = run / "memory_ledger.jsonl"
         if ledger_path.exists():
-            memory_count = self.ingest_memory_records(MemoryLedger.from_jsonl(ledger_path).records)
+            memory_count = self.ingest_memory_records(
+                MemoryLedger.from_jsonl(ledger_path).records
+            )
         else:
             memory_count = 0
 
@@ -180,7 +362,9 @@ class UpdateDb:
         return count
 
     def ingest_eval_cases(self, requests: list[CorrectionRequest]) -> int:
-        return self.ingest_eval_case_rows(case.to_dict() for case in build_eval_cases(requests))
+        return self.ingest_eval_case_rows(
+            case.to_dict() for case in build_eval_cases(requests)
+        )
 
     def ingest_eval_case_rows(self, rows: Iterable[dict[str, Any]]) -> int:
         count = 0
@@ -218,7 +402,11 @@ class UpdateDb:
     ) -> int:
         count = 0
         cluster_key = _query_hash(route_value)[:12]
-        objective = "preference" if any(req.chosen and req.rejected for req in requests) else "sft"
+        objective = (
+            "preference"
+            if any(req.chosen and req.rejected for req in requests)
+            else "sft"
+        )
         cluster_type = "preference_ft" if objective == "preference" else "fact_sft"
         self.conn.execute(
             """
@@ -242,7 +430,9 @@ class UpdateDb:
                 objective = "sft"
             else:
                 continue
-            row_id = f"train-{_query_hash((request.id or request.prompt) + objective)[:16]}"
+            row_id = (
+                f"train-{_query_hash((request.id or request.prompt) + objective)[:16]}"
+            )
             self.conn.execute(
                 """
                 INSERT OR REPLACE INTO training_examples (
@@ -258,7 +448,9 @@ class UpdateDb:
                     request.desired_output,
                     request.chosen,
                     request.rejected,
-                    _json_dumps({"source_correction_id": request.id, "kind": request.kind.value}),
+                    _json_dumps(
+                        {"source_correction_id": request.id, "kind": request.kind.value}
+                    ),
                 ),
             )
             count += 1
@@ -266,12 +458,10 @@ class UpdateDb:
 
     def refresh_memory_fts(self) -> None:
         self.conn.execute("DELETE FROM memory_fts")
-        rows = self.conn.execute(
-            """
+        rows = self.conn.execute("""
             SELECT id, subject, subject_key, relation, target, previous, evidence_excerpt
             FROM active_memory
-            """
-        ).fetchall()
+            """).fetchall()
         for row in rows:
             aliases = [
                 item["alias"]
@@ -305,73 +495,17 @@ class UpdateDb:
                 ),
             )
 
-    def retrieve_memory_edit(self, prompt: str, *, threshold: float = 0.72) -> tuple[MemoryEdit | None, dict[str, object]]:
+    def retrieve_memory_edit(
+        self, prompt: str, *, threshold: float = 0.72
+    ) -> tuple[MemoryEdit | None, dict[str, object]]:
         """Retrieve one active memory row and return a MemoryEdit-compatible object."""
 
         normalized = _normalize_key(prompt)
-        candidates: list[tuple[str, sqlite3.Row, float]] = []
-
-        exact_rows = self.conn.execute(
-            """
-            SELECT mr.*
-            FROM prompt_patterns pp
-            JOIN active_memory mr ON mr.id = pp.memory_id
-            WHERE pp.pattern_type = 'exact' AND pp.pattern_key = ?
-            ORDER BY mr.priority DESC, mr.confidence DESC, mr.created_at DESC
-            """,
-            (normalized,),
-        ).fetchall()
-        for row in exact_rows:
-            candidates.append(("exact", row, 1.0))
-
-        if not candidates:
-            alias_rows = self.conn.execute(
-                """
-                SELECT mr.*
-                FROM aliases a
-                JOIN active_memory mr ON mr.subject_key = a.subject_key
-                WHERE instr(?, a.alias_key) > 0
-                ORDER BY mr.priority DESC, mr.confidence DESC, mr.created_at DESC
-                """,
-                (normalized,),
-            ).fetchall()
-            for row in alias_rows:
-                score = 0.92 if _relation_signal_matches(prompt, str(row["relation"])) else 0.68
-                candidates.append(("alias", row, score))
-
-        if not candidates:
-            phrase_rows = self.conn.execute(
-                """
-                SELECT mr.*, pp.pattern_key
-                FROM prompt_patterns pp
-                JOIN active_memory mr ON mr.id = pp.memory_id
-                WHERE pp.pattern_type IN ('phrase', 'exact')
-                ORDER BY mr.priority DESC, mr.confidence DESC, mr.created_at DESC
-                """
-            ).fetchall()
-            for row in phrase_rows:
-                pattern_key = str(row["pattern_key"])
-                if pattern_key and pattern_key in normalized:
-                    candidates.append(("pattern", row, 0.9))
-
-        if not candidates:
-            try:
-                fts_rows = self.conn.execute(
-                    """
-                    SELECT mr.*, bm25(memory_fts) AS rank
-                    FROM memory_fts
-                    JOIN active_memory mr ON mr.id = memory_fts.memory_id
-                    WHERE memory_fts MATCH ?
-                    ORDER BY rank
-                    LIMIT 5
-                    """,
-                    (_fts_query(prompt),),
-                ).fetchall()
-            except sqlite3.OperationalError:
-                fts_rows = []
-            for row in fts_rows:
-                score = max(0.0, min(0.68, 0.68 / (1.0 + abs(float(row["rank"] or 0.0)))))
-                candidates.append(("fts", row, score))
+        candidates: list[RetrievalCandidate] = []
+        for strategy in self.retrieval_strategies:
+            candidates = strategy.find(self.conn, prompt, normalized)
+            if candidates:
+                break
 
         if not candidates:
             trace = {
@@ -385,41 +519,53 @@ class UpdateDb:
             return None, trace
 
         candidates = self._semantic_rerank_candidates(prompt, candidates)
-        ranked = sorted(candidates, key=lambda item: (item[2], int(item[1]["priority"])), reverse=True)
-        rejected: tuple[str, sqlite3.Row, float, str | None] | None = None
-        for route, row, score in ranked:
-            edit = self._row_to_memory_edit(row)
-            compatible, block_reason = MemoryEditStore._answer_type_compatible_reason(prompt, edit)
-            if score >= threshold and compatible:
+        ranked = sorted(
+            candidates,
+            key=lambda item: (item.score, int(item.row["priority"])),
+            reverse=True,
+        )
+        rejected: tuple[RetrievalCandidate, str | None] | None = None
+        for candidate in ranked:
+            edit = self._row_to_memory_edit(candidate.row)
+            compatible, block_reason = MemoryEditStore._answer_type_compatible_reason(
+                prompt, edit
+            )
+            if candidate.score >= threshold and compatible:
                 trace = {
                     "memory_triggered": True,
-                    "route": route,
-                    "matched_memory_id": row["id"],
-                    "confidence": round(score, 4),
+                    "route": candidate.route,
+                    "matched_memory_id": candidate.row["id"],
+                    "confidence": round(candidate.score, 4),
                     "threshold": threshold,
-                    "reason": f"{route}_match",
-                    "subject": row["subject"],
-                    "relation": row["relation"],
+                    "reason": f"{candidate.route}_match",
+                    "subject": candidate.row["subject"],
+                    "relation": candidate.row["relation"],
                 }
                 self.log_retrieval(prompt, trace)
                 return edit, trace
             if rejected is None:
                 rejected = (
-                    route,
-                    row,
-                    score,
-                    "score_below_threshold" if score < threshold else block_reason,
+                    candidate,
+                    (
+                        "score_below_threshold"
+                        if candidate.score < threshold
+                        else block_reason
+                    ),
                 )
 
         assert rejected is not None
-        route, row, score, rejection_reason = rejected
+        candidate, rejection_reason = rejected
         trace = {
             "memory_triggered": False,
-            "route": route,
-            "matched_memory_id": row["id"],
-            "confidence": round(score, 4),
+            "route": candidate.route,
+            "matched_memory_id": candidate.row["id"],
+            "confidence": round(candidate.score, 4),
             "threshold": threshold,
-            "reason": "candidate_below_threshold" if score < threshold else "candidate_blocked_by_answer_type",
+            "reason": (
+                "candidate_below_threshold"
+                if candidate.score < threshold
+                else "candidate_blocked_by_answer_type"
+            ),
             "rejection_reason": rejection_reason,
         }
         self.log_retrieval(prompt, trace)
@@ -428,8 +574,8 @@ class UpdateDb:
     def _semantic_rerank_candidates(
         self,
         prompt: str,
-        candidates: list[tuple[str, sqlite3.Row, float]],
-    ) -> list[tuple[str, sqlite3.Row, float]]:
+        candidates: list[RetrievalCandidate],
+    ) -> list[RetrievalCandidate]:
         """Blend lexical prefilter scores with semantic similarity.
 
         The SQL exact/alias/phrase/BM25 passes above are the cheap prefilter; when
@@ -441,25 +587,28 @@ class UpdateDb:
         matcher = get_matcher()
         if matcher is None or len(candidates) < 2:
             return candidates
-        # active_memory rows carry no prompt column (prompts live in
-        # prompt_patterns); reconstruct each candidate's prompt text to compare.
-        cand_prompts = [self._row_to_memory_edit(row).prompt for _, row, _ in candidates]
+
+        cand_prompts = [
+            self._row_to_memory_edit(candidate.row).prompt for candidate in candidates
+        ]
         sims = matcher.similarity(prompt, cand_prompts)
-        reranked: list[tuple[str, sqlite3.Row, float]] = []
-        for (route, row, score), sim in zip(candidates, sims):
-            blended = max(score, 0.4 * score + 0.6 * sim)
-            reranked.append((route, row, min(1.0, blended)))
+        reranked: list[RetrievalCandidate] = []
+        for candidate, sim in zip(candidates, sims):
+            blended = max(candidate.score, 0.4 * candidate.score + 0.6 * sim)
+            reranked.append(
+                RetrievalCandidate(candidate.route, candidate.row, min(1.0, blended))
+            )
         return reranked
 
     def build_memory_store(self, *, threshold: float = 0.72) -> MemoryEditStore:
-        rows = self.conn.execute(
-            """
+        rows = self.conn.execute("""
             SELECT *
             FROM active_memory
             ORDER BY priority DESC, confidence DESC, created_at DESC
-            """
-        ).fetchall()
-        return MemoryEditStore([self._row_to_memory_edit(row) for row in rows], threshold=threshold)
+            """).fetchall()
+        return MemoryEditStore(
+            [self._row_to_memory_edit(row) for row in rows], threshold=threshold
+        )
 
     def answer_with_verifier(
         self,
@@ -522,7 +671,10 @@ class UpdateDb:
             "training_examples",
             "retrieval_logs",
         ]
-        return {name: int(self.conn.execute(f"SELECT COUNT(1) FROM {name}").fetchone()[0]) for name in names}
+        return {
+            name: int(self.conn.execute(f"SELECT COUNT(1) FROM {name}").fetchone()[0])
+            for name in names
+        }
 
     def _upsert_correction_request(self, request: CorrectionRequest) -> None:
         self.conn.execute(
@@ -547,8 +699,10 @@ class UpdateDb:
             ),
         )
 
-    def _insert_routing_decision_if_present(self, request: CorrectionRequest, route_value: str) -> None:
-        # routing_decisions is planned in docs; older DBs may not have it.
+    def _insert_routing_decision_if_present(
+        self, request: CorrectionRequest, route_value: str
+    ) -> None:
+
         exists = self.conn.execute(
             "SELECT COUNT(1) FROM sqlite_master WHERE type='table' AND name='routing_decisions'"
         ).fetchone()[0]
@@ -606,7 +760,9 @@ class UpdateDb:
         )
 
     def _upsert_prompt_patterns(self, record: MemoryRecord) -> None:
-        self.conn.execute("DELETE FROM prompt_patterns WHERE memory_id = ?", (record.id,))
+        self.conn.execute(
+            "DELETE FROM prompt_patterns WHERE memory_id = ?", (record.id,)
+        )
         for pattern in record.prompt_patterns:
             self.conn.execute(
                 """
