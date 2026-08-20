@@ -44,6 +44,21 @@ def _query_hash(value: str) -> str:
     return sha1(value.encode("utf-8")).hexdigest()
 
 
+def _coerce_lifecycle_active(value: object) -> bool:
+
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().casefold()
+        if normalized in {"true", "1"}:
+            return True
+        if normalized in {"false", "0"}:
+            return False
+    raise ValueError("lifecycle active must be a boolean, 0/1, or true/false string")
+
+
 @dataclass(frozen=True)
 class UpdateDbIngestReport:
     db_path: str
@@ -52,6 +67,7 @@ class UpdateDbIngestReport:
     eval_cases: int
     training_examples: int
     retrieval_logs: int = 0
+    lifecycle_events: int = 0
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -61,6 +77,7 @@ class UpdateDbIngestReport:
             "eval_cases": self.eval_cases,
             "training_examples": self.training_examples,
             "retrieval_logs": self.retrieval_logs,
+            "lifecycle_events": self.lifecycle_events,
         }
 
 
@@ -317,9 +334,12 @@ class UpdateDb:
         else:
             memory_count = 0
 
+        lifecycle_count = 0
         lifecycle_path = run / "memory_lifecycle.jsonl"
         if lifecycle_path.exists():
-            self.ingest_memory_lifecycle_rows(_load_jsonl(lifecycle_path))
+            lifecycle_count = self.ingest_memory_lifecycle_rows(
+                _load_jsonl(lifecycle_path)
+            )
 
         eval_path = run / "eval_cases.jsonl"
         if eval_path.exists():
@@ -333,6 +353,7 @@ class UpdateDb:
             memory_records=memory_count,
             eval_cases=eval_count,
             training_examples=training_count,
+            lifecycle_events=lifecycle_count,
         )
 
     def ingest_memory_records(self, records: Iterable[MemoryRecord]) -> int:
@@ -360,7 +381,7 @@ class UpdateDb:
                 """,
                 (
                     memory_id,
-                    1 if row.get("active") else 0,
+                    1 if _coerce_lifecycle_active(row.get("active")) else 0,
                     str(row.get("reason") or "unknown"),
                     evaluated_at,
                     str(row.get("source") or "artifact_import"),
