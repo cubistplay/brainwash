@@ -5,15 +5,14 @@ import os
 import re
 import urllib.request
 from dataclasses import asdict, dataclass, field, replace
-from typing import Callable, Iterable, Protocol
+from typing import Callable, Iterable, Mapping, Protocol
 
 from brainwash.algorithms.memory_edit import MemoryEdit, MemoryEditStore
 from brainwash.semantic import get_matcher
 
-
 DEFAULT_SOURCE_PRIORITY = ("memory_store", "support_store", "base_model")
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z0-9_-]+)\.answer\s*\}\}")
-# Unicode-aware so non-ASCII scripts (e.g. Korean) are not silently dropped.
+
 TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 
 
@@ -22,23 +21,11 @@ def _normalize_question(value: str) -> str:
 
 
 def _support_tokens(value: str) -> set[str]:
-    """Generic, language-agnostic content tokens.
-
-    Deliberately free of domain relation synonyms or English stopword lists:
-    semantic understanding (synonymy, answer typing) is the matcher's job, not a
-    hand-maintained dictionary that only fits one benchmark's relations.
-    """
 
     return {token for token in TOKEN_RE.findall(value.casefold()) if len(token) > 1}
 
 
 def _infer_question_answer_type(question: str) -> str | None:
-    """Expected answer category via the active semantic matcher, else unknown.
-
-    There is no hardcoded fallback: without a matcher this returns ``None`` and
-    callers simply do not answer-type-gate, rather than pretending to know
-    domain relations from a keyword list.
-    """
 
     matcher = get_matcher()
     if matcher is not None:
@@ -87,8 +74,12 @@ class DecompositionPlan:
 
     @classmethod
     def from_dict(cls, data: dict[str, object]) -> "DecompositionPlan":
-        steps = tuple(DecompositionStep.from_dict(item) for item in data.get("steps", []))  # type: ignore[arg-type]
-        final_answer_from = str(data.get("final_answer_from") or (steps[-1].id if steps else ""))
+        steps = tuple(
+            DecompositionStep.from_dict(item) for item in data.get("steps", [])
+        )
+        final_answer_from = str(
+            data.get("final_answer_from") or (steps[-1].id if steps else "")
+        )
         return cls(
             question=str(data.get("question", "")),
             steps=steps,
@@ -171,8 +162,7 @@ class MemoryCandidate:
 
 
 class Planner(Protocol):
-    def plan(self, question: str) -> DecompositionPlan | None:
-        ...
+    def plan(self, question: str) -> DecompositionPlan | None: ...
 
 
 @dataclass(frozen=True)
@@ -205,12 +195,111 @@ class DynamicEvidenceAction:
 class DynamicPlanner(Protocol):
     name: str
 
-    def next_action(self, context: dict[str, object]) -> DynamicEvidenceAction:
-        ...
+    def next_action(self, context: dict[str, object]) -> DynamicEvidenceAction: ...
+
+
+@dataclass
+class DynamicEvidenceState:
+
+    question: str
+    target_answer_type: str | None
+    base_answer: str
+    planner_name: str
+    step_results: list[StepResult] = field(default_factory=list)
+    answers_by_id: dict[str, str] = field(default_factory=dict)
+    actions: list[dict[str, object]] = field(default_factory=list)
+    memory_dependencies: list[dict[str, object]] = field(default_factory=list)
+    memory_used: bool = False
+
+    def record_action(self, action: DynamicEvidenceAction) -> None:
+        self.actions.append(action.to_dict())
+
+    def record_dependencies(self, dependencies: Iterable[dict[str, object]]) -> None:
+        known_ids = {str(item.get("id")) for item in self.memory_dependencies}
+        for dependency in dependencies:
+            dependency_id = str(dependency.get("id"))
+            if dependency_id not in known_ids:
+                self.memory_dependencies.append(dependency)
+                known_ids.add(dependency_id)
+        if self.memory_dependencies:
+            self.memory_used = True
+
+    def record_step(self, result: StepResult) -> None:
+        self.step_results.append(result)
+        self.answers_by_id[result.id] = result.answer
+        self.memory_used = self.memory_used or result.source == "memory_store"
+
+    def next_step_id(self) -> str:
+        return f"s{len(self.step_results) + 1}"
+
+
+class DynamicActionStage(Protocol):
+
+    def execute(
+        self,
+        executor: "DynamicEvidenceExecutor",
+        state: DynamicEvidenceState,
+        action: DynamicEvidenceAction,
+        context: dict[str, object],
+    ) -> DecompositionAnswer | None: ...
+
+
+class AnswerActionStage:
+    def execute(
+        self,
+        executor: "DynamicEvidenceExecutor",
+        state: DynamicEvidenceState,
+        action: DynamicEvidenceAction,
+        context: dict[str, object],
+    ) -> DecompositionAnswer | None:
+        return executor._handle_answer_action(state, action, context)
+
+
+class AskActionStage:
+    def execute(
+        self,
+        executor: "DynamicEvidenceExecutor",
+        state: DynamicEvidenceState,
+        action: DynamicEvidenceAction,
+        context: dict[str, object],
+    ) -> DecompositionAnswer | None:
+        return executor._handle_ask_action(state, action, context)
+
+
+class InvalidActionStage:
+    def execute(
+        self,
+        executor: "DynamicEvidenceExecutor",
+        state: DynamicEvidenceState,
+        action: DynamicEvidenceAction,
+        context: dict[str, object],
+    ) -> DecompositionAnswer:
+        return executor._failure_from_state(
+            state,
+            action.reason or "Planner did not produce a next question.",
+        )
+
+
+class DynamicActionStageRegistry:
+
+    def __init__(
+        self,
+        stages: Mapping[str, DynamicActionStage],
+        *,
+        fallback: DynamicActionStage | None = None,
+    ) -> None:
+        self._stages = dict(stages)
+        self._fallback = fallback or InvalidActionStage()
+
+    @classmethod
+    def defaults(cls) -> "DynamicActionStageRegistry":
+        return cls({"answer": AnswerActionStage(), "ask": AskActionStage()})
+
+    def for_action(self, action: DynamicEvidenceAction) -> DynamicActionStage:
+        return self._stages.get(action.action, self._fallback)
 
 
 class JsonPlanner:
-    """Adapter for an LLM planner that returns a JSON decomposition plan."""
 
     def __init__(self, planner: Callable[[str], str]) -> None:
         self.planner = planner
@@ -225,11 +314,6 @@ class JsonPlanner:
 
 
 class HybridMemoryRetriever:
-    """Small in-process hybrid retriever over MemoryEditStore records.
-
-    It combines direct trigger checks, entity/relation lexical overlap, and prompt
-    token overlap. Embedding recall can be added behind the same search() method.
-    """
 
     def __init__(self, store: MemoryEditStore) -> None:
         self.store = store
@@ -246,10 +330,6 @@ class HybridMemoryRetriever:
                 can_answer_directly=True,
             )
 
-        # When a semantic matcher is active we keep even zero-overlap edits as
-        # candidates so the embedding rerank below can recall paraphrases /
-        # cross-language questions that share no surface tokens. Without a matcher
-        # we preserve the original lexical-only behavior (drop zero overlap).
         matcher_on = get_matcher() is not None
         question_tokens = self._tokens(question)
         question_key = _normalize_question(question)
@@ -258,9 +338,24 @@ class HybridMemoryRetriever:
             subject = str(metadata.get("subject", ""))
             relation = str(metadata.get("relation", ""))
             fields = [edit.prompt, *edit.paraphrases, subject, relation]
-            overlap = max((self._overlap(question_tokens, self._tokens(field)) for field in fields if field), default=0.0)
-            entity_bonus = 0.25 if subject and _normalize_question(subject) in question_key else 0.0
-            relation_bonus = 0.15 if relation and self._relation_hint_matches(question, relation) else 0.0
+            overlap = max(
+                (
+                    self._overlap(question_tokens, self._tokens(field))
+                    for field in fields
+                    if field
+                ),
+                default=0.0,
+            )
+            entity_bonus = (
+                0.25
+                if subject and _normalize_question(subject) in question_key
+                else 0.0
+            )
+            relation_bonus = (
+                0.15
+                if relation and self._relation_hint_matches(question, relation)
+                else 0.0
+            )
             score = min(0.99, overlap + entity_bonus + relation_bonus)
             if score <= 0 and not matcher_on:
                 continue
@@ -284,25 +379,11 @@ class HybridMemoryRetriever:
         ranked: list[MemoryCandidate],
         pool_cap: int = 128,
     ) -> list[MemoryCandidate]:
-        """Hybrid rerank: blend lexical score with embedding similarity.
-
-        Final score = ``0.4 * lexical + 0.6 * embedding`` (both in ``[0, 1]``), so
-        the lexical term keeps entity precision while the embedding term supplies
-        recall for paraphrases / cross-language questions that share no tokens.
-        Up to ``pool_cap`` candidates are embedded per query — a bounded cost for
-        the correction store (hundreds–thousands of edits). With no active matcher
-        this is a no-op and lexical order is preserved.
-
-        (A future optimization is to cache each edit's vector at insert time so
-        the per-query cost drops to one query embedding + cosine dot products.)
-        """
 
         matcher = get_matcher()
         if matcher is None or not ranked:
             return ranked
-        # Even a single candidate is rescored: it needs a real semantic score,
-        # not the lexical 0 it would keep for a zero-overlap (paraphrase/other
-        # language) question.
+
         head, tail = ranked[:pool_cap], ranked[pool_cap:]
         sims = matcher.similarity(question, [item.prompt for item in head])
         rescored: list[MemoryCandidate] = []
@@ -330,8 +411,15 @@ class HybridMemoryRetriever:
             target_output=edit.target_output,
             bad_output=edit.bad_output,
             subject=str(metadata.get("subject")) if metadata.get("subject") else None,
-            relation=str(metadata.get("relation")) if metadata.get("relation") else None,
-            answer_type=prompt_answer_type or (str(metadata.get("answer_type")) if metadata.get("answer_type") else None),
+            relation=(
+                str(metadata.get("relation")) if metadata.get("relation") else None
+            ),
+            answer_type=prompt_answer_type
+            or (
+                str(metadata.get("answer_type"))
+                if metadata.get("answer_type")
+                else None
+            ),
             score=score,
             reason=reason,
             can_answer_directly=can_answer_directly,
@@ -357,14 +445,19 @@ class HybridMemoryRetriever:
 
 
 class MemoryAwareHeuristicPlanner:
-    """No-API smoke planner. It never uses dataset-provided decomposition hints."""
 
-    def __init__(self, retriever: HybridMemoryRetriever, *, min_score: float = 0.18) -> None:
+    def __init__(
+        self, retriever: HybridMemoryRetriever, *, min_score: float = 0.18
+    ) -> None:
         self.retriever = retriever
         self.min_score = min_score
 
     def plan(self, question: str) -> DecompositionPlan | None:
-        candidates = [item for item in self.retriever.search(question) if item.score >= self.min_score]
+        candidates = [
+            item
+            for item in self.retriever.search(question)
+            if item.score >= self.min_score
+        ]
         if not candidates:
             return None
         candidate = candidates[0]
@@ -376,7 +469,9 @@ class MemoryAwareHeuristicPlanner:
                 planner="memory_aware_heuristic",
                 steps=(
                     DecompositionStep(id="s1", query=candidate.prompt),
-                    DecompositionStep(id="s2", query="Which country is {{s1.answer}} in?"),
+                    DecompositionStep(
+                        id="s2", query="Which country is {{s1.answer}} in?"
+                    ),
                 ),
                 final_answer_from="s2",
             )
@@ -387,7 +482,9 @@ class MemoryAwareHeuristicPlanner:
                 planner="memory_aware_heuristic",
                 steps=(
                     DecompositionStep(id="s1", query=candidate.prompt),
-                    DecompositionStep(id="s2", query="Who is the head of state of {{s1.answer}}?"),
+                    DecompositionStep(
+                        id="s2", query="Who is the head of state of {{s1.answer}}?"
+                    ),
                 ),
                 final_answer_from="s2",
             )
@@ -395,7 +492,6 @@ class MemoryAwareHeuristicPlanner:
 
 
 class OpenAICompatiblePlanner:
-    """LLM planner using an OpenAI-compatible chat completions endpoint."""
 
     def __init__(
         self,
@@ -407,14 +503,24 @@ class OpenAICompatiblePlanner:
         timeout: int = 45,
     ) -> None:
         self.retriever = retriever
-        self.api_key = api_key or os.environ.get("BRAINWASH_PLANNER_API_KEY") or os.environ.get("OPENAI_API_KEY")
+        self.api_key = (
+            api_key
+            or os.environ.get("BRAINWASH_PLANNER_API_KEY")
+            or os.environ.get("OPENAI_API_KEY")
+        )
         self.model = model or os.environ.get("BRAINWASH_PLANNER_MODEL") or "gpt-4o-mini"
-        self.url = url or os.environ.get("BRAINWASH_PLANNER_URL") or "https://api.openai.com/v1/chat/completions"
+        self.url = (
+            url
+            or os.environ.get("BRAINWASH_PLANNER_URL")
+            or "https://api.openai.com/v1/chat/completions"
+        )
         self.timeout = timeout
 
     def plan(self, question: str) -> DecompositionPlan | None:
         if not self.api_key:
-            raise RuntimeError("Missing planner API key. Set BRAINWASH_PLANNER_API_KEY or OPENAI_API_KEY.")
+            raise RuntimeError(
+                "Missing planner API key. Set BRAINWASH_PLANNER_API_KEY or OPENAI_API_KEY."
+            )
         candidates = self.retriever.search(question, limit=6)
         payload = {
             "model": self.model,
@@ -435,7 +541,9 @@ class OpenAICompatiblePlanner:
                     "content": json.dumps(
                         {
                             "question": question,
-                            "memory_candidates": [item.to_prompt_dict() for item in candidates],
+                            "memory_candidates": [
+                                item.to_prompt_dict() for item in candidates
+                            ],
                             "required_schema": {
                                 "answer_type": "person|city|country|date|organization|text|null",
                                 "steps": [{"id": "s1", "query": "single-hop question"}],
@@ -467,7 +575,6 @@ class OpenAICompatiblePlanner:
 
 
 class OAuthCliPlanner:
-    """Planner backed by the local OAuth CLI client in api/oauth_cli_client.py."""
 
     def __init__(
         self,
@@ -499,7 +606,7 @@ class OAuthCliPlanner:
             if self.provider == "claude" and self.model:
                 kwargs["claude_model"] = self.model
             config = OAuthCliConfig(**kwargs)
-            content = complete(self.provider, prompt, system=system, config=config)  # type: ignore[arg-type]
+            content = complete(self.provider, prompt, system=system, config=config)
         plan_data = _extract_json_object(content)
         plan_data.setdefault("question", question)
         plan_data.setdefault("planner", f"oauth_cli_{self.provider}")
@@ -508,7 +615,6 @@ class OAuthCliPlanner:
 
 
 class OAuthCliDynamicPlanner:
-    """Evidence-aware one-step planner backed by the local OAuth CLI client."""
 
     name = "dynamic_oauth_cli"
 
@@ -539,7 +645,7 @@ class OAuthCliDynamicPlanner:
             if self.provider == "claude" and self.model:
                 kwargs["claude_model"] = self.model
             config = OAuthCliConfig(**kwargs)
-            content = complete(self.provider, prompt, system=system, config=config)  # type: ignore[arg-type]
+            content = complete(self.provider, prompt, system=system, config=config)
         data = _extract_json_object(content)
         return DynamicEvidenceAction.from_dict(data)
 
@@ -554,7 +660,14 @@ class SupportKnowledgeStore:
     def add(self, question: str, answer: str) -> None:
         if question and answer:
             self._answers[_normalize_question(question)] = answer
-            self._items.append((question, answer, _support_tokens(question), _infer_question_answer_type(question)))
+            self._items.append(
+                (
+                    question,
+                    answer,
+                    _support_tokens(question),
+                    _infer_question_answer_type(question),
+                )
+            )
 
     def retrieve(self, question: str) -> str | None:
         exact = self._answers.get(_normalize_question(question))
@@ -591,13 +704,9 @@ class SupportKnowledgeStore:
                 best_answer = answer
         return best_answer if best_score >= 0.6 else None
 
-    def _semantic_retrieve(self, question: str, matcher, *, min_score: float = 0.6) -> str | None:
-        """Best stored answer by semantic similarity, gated by answer type.
-
-        Language- and vocabulary-agnostic, so it recalls e.g. Korean questions
-        that the ASCII token path drops. Answer-type compatibility is still
-        enforced so a city-valued fact never answers a country question.
-        """
+    def _semantic_retrieve(
+        self, question: str, matcher, *, min_score: float = 0.6
+    ) -> str | None:
 
         expected = _infer_question_answer_type(question)
         sims = matcher.similarity(question, [item[0] for item in self._items])
@@ -610,10 +719,12 @@ class SupportKnowledgeStore:
         return best_answer
 
     @classmethod
-    def from_mquake_cases(cls, cases: Iterable[dict[str, object]]) -> "SupportKnowledgeStore":
+    def from_mquake_cases(
+        cls, cases: Iterable[dict[str, object]]
+    ) -> "SupportKnowledgeStore":
         store = cls()
         for case in cases:
-            for item in case.get("new_single_hops", []):  # type: ignore[union-attr]
+            for item in case.get("new_single_hops", []):
                 if not isinstance(item, dict):
                     continue
                 question = str(item.get("question") or item.get("prompt") or "")
@@ -623,11 +734,6 @@ class SupportKnowledgeStore:
 
 
 class SupportHopPlanner:
-    """Planner backed by already decomposed single-hop questions.
-
-    This is useful for dataset evaluation and executor tests. In production, replace it
-    with JsonPlanner backed by an LLM that emits the same DecompositionPlan schema.
-    """
 
     def __init__(self, plans: dict[str, DecompositionPlan]) -> None:
         self.plans = plans
@@ -636,13 +742,16 @@ class SupportHopPlanner:
         return self.plans.get(_normalize_question(question))
 
     @classmethod
-    def from_mquake_cases(cls, cases: Iterable[dict[str, object]]) -> "SupportHopPlanner":
+    def from_mquake_cases(
+        cls, cases: Iterable[dict[str, object]]
+    ) -> "SupportHopPlanner":
         plans: dict[str, DecompositionPlan] = {}
         for case in cases:
             hops = [
                 item
-                for item in case.get("new_single_hops", [])  # type: ignore[union-attr]
-                if isinstance(item, dict) and (item.get("question") or item.get("prompt"))
+                for item in case.get("new_single_hops", [])
+                if isinstance(item, dict)
+                and (item.get("question") or item.get("prompt"))
             ]
             if not hops:
                 continue
@@ -653,7 +762,7 @@ class SupportHopPlanner:
                 )
                 for index, item in enumerate(hops)
             )
-            for question in case.get("questions", []):  # type: ignore[union-attr]
+            for question in case.get("questions", []):
                 if not question:
                     continue
                 plan = DecompositionPlan(
@@ -681,7 +790,9 @@ class MemoryFirstPlanExecutor:
         self.base_model = base_model
         self.min_memory_score = min_memory_score
 
-    def answer(self, question: str, planner: Planner, base_answer: str = "") -> DecompositionAnswer:
+    def answer(
+        self, question: str, planner: Planner, base_answer: str = ""
+    ) -> DecompositionAnswer:
         plan = planner.plan(question)
         if not plan:
             return DecompositionAnswer(
@@ -717,12 +828,13 @@ class MemoryFirstPlanExecutor:
             memory_used = memory_used or result.source == "memory_store"
             if step.id == plan.final_answer_from:
                 break
-            # Optional early stop: only prune later steps when we can *positively*
-            # confirm this step already produced the target answer type. When the
-            # step type is unknown (e.g. no matcher active), trust the planner's
-            # own final_answer_from instead of pruning on a None-means-match guess.
+
             step_type = _infer_question_answer_type(rendered_query)
-            if plan.answer_type and step_type is not None and _answer_types_match(plan.answer_type, step_type):
+            if (
+                plan.answer_type
+                and step_type is not None
+                and _answer_types_match(plan.answer_type, step_type)
+            ):
                 plan = DecompositionPlan(
                     question=plan.question,
                     steps=plan.steps,
@@ -830,7 +942,9 @@ class MemoryFirstPlanExecutor:
         for candidate in self.memory_retriever.search(rendered_query, limit=3):
             if candidate.score < self.min_memory_score:
                 continue
-            if candidate.subject and _normalize_question(candidate.subject) not in _normalize_question(rendered_query):
+            if candidate.subject and _normalize_question(
+                candidate.subject
+            ) not in _normalize_question(rendered_query):
                 continue
             if not self._candidate_answer_type_matches(rendered_query, candidate):
                 continue
@@ -848,7 +962,23 @@ class MemoryFirstPlanExecutor:
 
 
 class DynamicEvidenceExecutor(MemoryFirstPlanExecutor):
-    """Executes one step at a time while feeding observed evidence back to a planner."""
+
+    def __init__(
+        self,
+        memory_store: MemoryEditStore,
+        *,
+        support_store: SupportKnowledgeStore | None = None,
+        base_model: Callable[[str], str] | None = None,
+        min_memory_score: float = 0.45,
+        action_stages: DynamicActionStageRegistry | None = None,
+    ) -> None:
+        super().__init__(
+            memory_store,
+            support_store=support_store,
+            base_model=base_model,
+            min_memory_score=min_memory_score,
+        )
+        self._action_stages = action_stages or DynamicActionStageRegistry.defaults()
 
     def answer(
         self,
@@ -858,140 +988,158 @@ class DynamicEvidenceExecutor(MemoryFirstPlanExecutor):
         *,
         max_steps: int = 4,
     ) -> DecompositionAnswer:
-        target_answer_type = _infer_question_answer_type(question)
-        step_results: list[StepResult] = []
-        answers_by_id: dict[str, str] = {}
-        actions: list[dict[str, object]] = []
-        memory_dependencies: list[dict[str, object]] = []
-        memory_used = False
-
-        for index in range(max_steps):
-            context = self._build_context(question, target_answer_type, step_results)
+        state = DynamicEvidenceState(
+            question=question,
+            target_answer_type=_infer_question_answer_type(question),
+            base_answer=base_answer,
+            planner_name=planner.name,
+        )
+        for _ in range(max_steps):
+            context = self._build_context(
+                state.question,
+                state.target_answer_type,
+                state.step_results,
+            )
             action = planner.next_action(context)
-            actions.append(action.to_dict())
-            action_memory = self._action_memory_dependencies(action, context)
-            if action_memory:
-                known_ids = {str(item.get("id")) for item in memory_dependencies}
-                memory_dependencies.extend(item for item in action_memory if str(item.get("id")) not in known_ids)
-                memory_used = True
+            state.record_action(action)
+            state.record_dependencies(self._action_memory_dependencies(action, context))
+            completed = self._action_stages.for_action(action).execute(
+                self, state, action, context
+            )
+            if completed is not None:
+                return completed
+        return self._failure_from_state(
+            state, f"Dynamic planner reached max_steps={max_steps}."
+        )
 
-            if action.action == "answer":
-                final_answer = self._resolve_memory_answer(action, context) or action.answer
-                final_step_id = action.answer_from
-                if final_step_id:
-                    final_answer = answers_by_id.get(final_step_id, final_answer)
-                if final_answer:
-                    plan = self._dynamic_plan_dict(
-                        question,
-                        target_answer_type,
-                        planner.name,
-                        step_results,
-                        final_step_id or "direct_answer",
-                        actions,
-                        memory_dependencies,
-                    )
-                    return DecompositionAnswer(
-                        prompt=question,
-                        answer=final_answer,
-                        mode="dynamic_memory_supported" if memory_used else "dynamic_without_memory",
-                        matched=memory_used,
-                        memory_used=memory_used,
-                        plan=plan,
-                        steps=[item.to_dict() for item in step_results],
-                        reason=action.reason,
-                    )
-                return self._dynamic_failure(
-                    question,
-                    base_answer,
-                    memory_used,
-                    step_results,
-                    actions,
-                    memory_dependencies,
-                    planner.name,
-                    "Planner chose answer but no answer text or answer_from value was available.",
-                )
+    def _handle_answer_action(
+        self,
+        state: DynamicEvidenceState,
+        action: DynamicEvidenceAction,
+        context: dict[str, object],
+    ) -> DecompositionAnswer:
+        final_answer = self._resolve_memory_answer(action, context) or action.answer
+        final_step_id = action.answer_from
+        if final_step_id:
+            final_answer = state.answers_by_id.get(final_step_id, final_answer)
+        if not final_answer:
+            return self._failure_from_state(
+                state,
+                "Planner chose answer but no answer text or answer_from value was available.",
+            )
+        return self._success_from_state(
+            state,
+            final_answer,
+            final_step_id or "direct_answer",
+            action.reason,
+        )
 
-            if action.action != "ask" or not action.query:
-                return self._dynamic_failure(
-                    question,
-                    base_answer,
-                    memory_used,
-                    step_results,
-                    actions,
-                    memory_dependencies,
-                    planner.name,
-                    action.reason or "Planner did not produce a next question.",
-                )
-
-            step = DecompositionStep(id=f"s{len(step_results) + 1}", query=action.query)
-            rendered_query = self._render_query(step.query, answers_by_id)
-            result = self._execute_step(step, rendered_query)
-            if not result.answer:
-                recovery = self._recover_with_memory_candidate(context, step_results)
-                if recovery:
-                    recovery_result, dependency = recovery
-                    step_results.append(recovery_result)
-                    answers_by_id[recovery_result.id] = recovery_result.answer
-                    memory_used = True
-                    if dependency:
-                        known_ids = {str(item.get("id")) for item in memory_dependencies}
-                        if str(dependency.get("id")) not in known_ids:
-                            memory_dependencies.append(dependency)
-                    actions.append(
-                        {
-                            "action": "observe_memory",
-                            "query": recovery_result.query,
-                            "answer_from": f"memory:{recovery_result.matched_memory_id}",
-                            "answer": recovery_result.answer,
-                            "answer_type": dependency.get("answer_type") if dependency else None,
-                            "reason": "The planner's direct question was unsupported, so the executor injected the strongest relevant memory candidate as evidence.",
-                        }
-                    )
-                    continue
-                return self._dynamic_failure(
-                    question,
-                    base_answer,
-                    memory_used,
-                    step_results,
-                    actions,
-                    memory_dependencies,
-                    planner.name,
+    def _handle_ask_action(
+        self,
+        state: DynamicEvidenceState,
+        action: DynamicEvidenceAction,
+        context: dict[str, object],
+    ) -> DecompositionAnswer | None:
+        if not action.query:
+            return self._failure_from_state(
+                state,
+                action.reason or "Planner did not produce a next question.",
+            )
+        step = DecompositionStep(id=state.next_step_id(), query=action.query)
+        rendered_query = self._render_query(step.query, state.answers_by_id)
+        result = self._execute_step(step, rendered_query)
+        if not result.answer:
+            recovery = self._recover_with_memory_candidate(context, state.step_results)
+            if not recovery:
+                return self._failure_from_state(
+                    state,
                     f"Step {step.id} could not be answered: {rendered_query}",
                 )
-            step_results.append(result)
-            answers_by_id[result.id] = result.answer
-            memory_used = memory_used or result.source == "memory_store"
-            step_answer_type = action.answer_type or _infer_question_answer_type(rendered_query)
-            if memory_used and target_answer_type and step_answer_type and _answer_types_match(target_answer_type, step_answer_type):
-                plan = self._dynamic_plan_dict(
-                    question,
-                    target_answer_type,
-                    planner.name,
-                    step_results,
-                    result.id,
-                    actions,
-                    memory_dependencies,
-                )
-                return DecompositionAnswer(
-                    prompt=question,
-                    answer=result.answer,
-                    mode="dynamic_memory_supported" if memory_used else "dynamic_without_memory",
-                    matched=memory_used,
-                    memory_used=memory_used,
-                    plan=plan,
-                    steps=[item.to_dict() for item in step_results],
-                    reason=f"Step {result.id} matched target answer type {target_answer_type}.",
-                )
+            recovery_result, dependency = recovery
+            state.record_step(recovery_result)
+            if dependency:
+                state.record_dependencies([dependency])
+            state.actions.append(
+                {
+                    "action": "observe_memory",
+                    "query": recovery_result.query,
+                    "answer_from": f"memory:{recovery_result.matched_memory_id}",
+                    "answer": recovery_result.answer,
+                    "answer_type": (
+                        dependency.get("answer_type") if dependency else None
+                    ),
+                    "reason": "The planner's direct question was unsupported, so the executor injected the strongest relevant memory candidate as evidence.",
+                }
+            )
+            return None
+        state.record_step(result)
+        step_answer_type = action.answer_type or _infer_question_answer_type(
+            rendered_query
+        )
+        if (
+            state.memory_used
+            and state.target_answer_type
+            and step_answer_type
+            and _answer_types_match(state.target_answer_type, step_answer_type)
+        ):
+            return self._success_from_state(
+                state,
+                result.answer,
+                result.id,
+                f"Step {result.id} matched target answer type {state.target_answer_type}.",
+            )
+        return None
 
-        return self._dynamic_failure(
-            question,
-            base_answer,
-            memory_used,
-            step_results,
-            actions,
-            memory_dependencies,
-            planner.name,
-            f"Dynamic planner reached max_steps={max_steps}.",
+    def _success_from_state(
+        self,
+        state: DynamicEvidenceState,
+        answer: str,
+        final_answer_from: str,
+        reason: str | None,
+    ) -> DecompositionAnswer:
+        return DecompositionAnswer(
+            prompt=state.question,
+            answer=answer,
+            mode=(
+                "dynamic_memory_supported"
+                if state.memory_used
+                else "dynamic_without_memory"
+            ),
+            matched=state.memory_used,
+            memory_used=state.memory_used,
+            plan=self._dynamic_plan_dict(
+                state.question,
+                state.target_answer_type,
+                state.planner_name,
+                state.step_results,
+                final_answer_from,
+                state.actions,
+                state.memory_dependencies,
+            ),
+            steps=[item.to_dict() for item in state.step_results],
+            reason=reason,
+        )
+
+    def _failure_from_state(
+        self, state: DynamicEvidenceState, reason: str
+    ) -> DecompositionAnswer:
+        return DecompositionAnswer(
+            prompt=state.question,
+            answer=state.base_answer,
+            mode="dynamic_failed",
+            matched=state.memory_used,
+            memory_used=state.memory_used,
+            plan=self._dynamic_plan_dict(
+                state.question,
+                state.target_answer_type,
+                state.planner_name,
+                state.step_results,
+                state.step_results[-1].id if state.step_results else "",
+                state.actions,
+                state.memory_dependencies,
+            ),
+            steps=[item.to_dict() for item in state.step_results],
+            reason=reason,
         )
 
     def _build_context(
@@ -1001,7 +1149,13 @@ class DynamicEvidenceExecutor(MemoryFirstPlanExecutor):
         step_results: list[StepResult],
     ) -> dict[str, object]:
         evidence = [item.to_dict() for item in step_results]
-        search_text = " ".join([question, *(item.answer for item in step_results), *(item.rendered_query for item in step_results)])
+        search_text = " ".join(
+            [
+                question,
+                *(item.answer for item in step_results),
+                *(item.rendered_query for item in step_results),
+            ]
+        )
         candidates = self.memory_retriever.search(search_text, limit=8)
         return {
             "question": question,
@@ -1028,11 +1182,18 @@ class DynamicEvidenceExecutor(MemoryFirstPlanExecutor):
         candidates = context.get("memory_candidates", [])
         if not isinstance(candidates, list):
             return None
-        used_ids = {item.matched_memory_id for item in step_results if item.matched_memory_id}
+        used_ids = {
+            item.matched_memory_id for item in step_results if item.matched_memory_id
+        }
         evidence_text = str(context.get("question") or "")
         for item in context.get("evidence", []):
             if isinstance(item, dict):
-                evidence_text += " " + str(item.get("answer") or "") + " " + str(item.get("rendered_query") or "")
+                evidence_text += (
+                    " "
+                    + str(item.get("answer") or "")
+                    + " "
+                    + str(item.get("rendered_query") or "")
+                )
         evidence_key = _normalize_question(evidence_text)
         for item in candidates:
             if not isinstance(item, dict):
@@ -1040,7 +1201,12 @@ class DynamicEvidenceExecutor(MemoryFirstPlanExecutor):
             candidate_id = str(item.get("id") or "")
             question = str(item.get("question") or "")
             answer = str(item.get("answer") or "")
-            if not candidate_id or not question or not answer or candidate_id in used_ids:
+            if (
+                not candidate_id
+                or not question
+                or not answer
+                or candidate_id in used_ids
+            ):
                 continue
             try:
                 score = float(item.get("score") or 0.0)
@@ -1075,7 +1241,11 @@ class DynamicEvidenceExecutor(MemoryFirstPlanExecutor):
         candidates = context.get("memory_candidates", [])
         if not isinstance(candidates, list):
             return []
-        action_text = _normalize_question(" ".join([action.query, action.answer, action.answer_from, action.reason or ""]))
+        action_text = _normalize_question(
+            " ".join(
+                [action.query, action.answer, action.answer_from, action.reason or ""]
+            )
+        )
         dependencies: list[dict[str, object]] = []
         for item in candidates:
             if not isinstance(item, dict):
@@ -1091,7 +1261,9 @@ class DynamicEvidenceExecutor(MemoryFirstPlanExecutor):
                 or answer_from_key == candidate_id
                 or answer_from_key == f"memory:{candidate_id}"
             ):
-                dependencies.append(DynamicEvidenceExecutor._dependency_from_memory_candidate(item))
+                dependencies.append(
+                    DynamicEvidenceExecutor._dependency_from_memory_candidate(item)
+                )
         return dependencies
 
     @staticmethod
@@ -1107,7 +1279,9 @@ class DynamicEvidenceExecutor(MemoryFirstPlanExecutor):
         }
 
     @staticmethod
-    def _resolve_memory_answer(action: DynamicEvidenceAction, context: dict[str, object]) -> str:
+    def _resolve_memory_answer(
+        action: DynamicEvidenceAction, context: dict[str, object]
+    ) -> str:
         answer_from = action.answer_from.strip()
         if not answer_from:
             return ""
@@ -1146,45 +1320,8 @@ class DynamicEvidenceExecutor(MemoryFirstPlanExecutor):
             "memory_dependencies": memory_dependencies,
         }
 
-    def _dynamic_failure(
-        self,
-        question: str,
-        base_answer: str,
-        memory_used: bool,
-        step_results: list[StepResult],
-        actions: list[dict[str, object]],
-        memory_dependencies: list[dict[str, object]],
-        planner_name: str,
-        reason: str,
-    ) -> DecompositionAnswer:
-        plan = self._dynamic_plan_dict(
-            question,
-            _infer_question_answer_type(question),
-            planner_name,
-            step_results,
-            step_results[-1].id if step_results else "",
-            actions,
-            memory_dependencies,
-        )
-        return DecompositionAnswer(
-            prompt=question,
-            answer=base_answer,
-            mode="dynamic_failed",
-            matched=memory_used,
-            memory_used=memory_used,
-            plan=plan,
-            steps=[item.to_dict() for item in step_results],
-            reason=reason,
-        )
-
 
 def _extract_json_object(content: str) -> dict[str, object]:
-    """Best-effort parse of an LLM reply into a plan dict.
-
-    Robust to small models that wrap JSON in prose/fences, or emit a bare array
-    of steps instead of the object. A bare list is treated as ``{"steps": [...]}``;
-    an unparseable reply yields ``{}`` (caller then produces no plan / falls back).
-    """
 
     content = (content or "").strip()
     if content.startswith("```"):

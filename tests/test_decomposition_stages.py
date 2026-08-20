@@ -70,7 +70,7 @@ class DynamicEvidenceStageIntegrationTests(unittest.TestCase):
             [DynamicEvidenceAction(action="give_up", reason="no reliable evidence")]
         )
 
-        result = DynamicEvidenceExecutor(MemoryEditStore()).answer(
+        result = DynamicEvidenceExecutor(MemoryEditStore([])).answer(
             "Where is Acme headquartered?",
             planner,
             base_answer="unknown",
