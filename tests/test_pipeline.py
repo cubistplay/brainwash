@@ -89,6 +89,34 @@ class PipelineTests(unittest.TestCase):
             self.assertTrue((Path(tmp) / "train_sft_qlora.py").exists())
             self.assertIn("--base-model example/base-model", result.commands[0])
 
+    def test_prepare_sft_records_dataset_summary_in_the_manifest(self):
+        requests = [
+            CorrectionRequest(
+                prompt="Where is Acme headquartered?",
+                kind="fact",
+                target_output="Seoul",
+            ),
+            CorrectionRequest(prompt="Who leads an unknown project?", kind="fact"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            result = BrainwashPipeline().prepare(
+                requests,
+                tmp,
+                algorithm=AlgorithmName.QLORA_SFT,
+            )
+            manifest = json.loads(
+                (Path(tmp) / "manifest.json").read_text(encoding="utf-8")
+            )
+            summary_path = Path(tmp) / "sft_dataset_summary.json"
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(summary["total_requests"], 2)
+        self.assertEqual(summary["training_rows"], 1)
+        self.assertEqual(summary["skipped_without_target"], 1)
+        self.assertEqual(summary["usable_ratio"], 0.5)
+        self.assertEqual(manifest["artifacts"]["dataset_summary"], str(summary_path))
+        self.assertIn("Prepared 1/2 usable SFT rows.", result.notes)
+
     def test_prepare_simpo_files_for_many_pairs(self):
         requests = [
             CorrectionRequest(
