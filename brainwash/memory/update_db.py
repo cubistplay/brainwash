@@ -83,6 +83,38 @@ class UpdateDbIngestReport:
 
 
 @dataclass(frozen=True)
+class PromotionCandidate:
+    """One active-memory group that reached the promotion evidence threshold."""
+
+    key: tuple[str, str, str]
+    record_ids: tuple[str, ...]
+    targets: tuple[str, ...]
+    high_risk_records: int
+
+    @property
+    def requires_manual_review(self) -> bool:
+        return self.high_risk_records > 0 or len(self.targets) > 1
+
+    @property
+    def ready_for_training(self) -> bool:
+        return not self.requires_manual_review
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "key": {
+                "subject": self.key[0],
+                "relation": self.key[1],
+                "scope": self.key[2],
+            },
+            "record_ids": list(self.record_ids),
+            "targets": list(self.targets),
+            "high_risk_records": self.high_risk_records,
+            "ready_for_training": self.ready_for_training,
+            "requires_manual_review": self.requires_manual_review,
+        }
+
+
+@dataclass(frozen=True)
 class RetrievalCandidate:
     """One prefiltered active-memory candidate and the route that found it."""
 
@@ -424,6 +456,35 @@ class UpdateDb:
             (memory_id,),
         ).fetchall()
         return [dict(row) for row in rows]
+
+    def promotion_candidates(self, many_min: int) -> list[PromotionCandidate]:
+        """Return active-memory groups that have enough evidence for promotion."""
+
+        if many_min < 1:
+            raise ValueError("many_min must be at least one")
+        rows = self.conn.execute(
+            """
+            SELECT subject_key, relation, scope,
+                   GROUP_CONCAT(id) AS record_ids,
+                   GROUP_CONCAT(DISTINCT target) AS targets,
+                   SUM(CASE WHEN risk_level = 'high' THEN 1 ELSE 0 END) AS high_risk_records
+            FROM memory_records
+            WHERE status = 'active'
+            GROUP BY subject_key, relation, scope
+            HAVING COUNT(*) >= ?
+            ORDER BY subject_key, relation, scope
+            """,
+            (many_min,),
+        ).fetchall()
+        return [
+            PromotionCandidate(
+                key=(str(row["subject_key"]), str(row["relation"]), str(row["scope"])),
+                record_ids=tuple(str(row["record_ids"]).split(",")),
+                targets=tuple(str(row["targets"]).split(",")),
+                high_risk_records=int(row["high_risk_records"]),
+            )
+            for row in rows
+        ]
 
     def ingest_eval_cases(self, requests: list[CorrectionRequest]) -> int:
         return self.ingest_eval_case_rows(
