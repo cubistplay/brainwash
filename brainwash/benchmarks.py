@@ -82,6 +82,43 @@ def _infer_answer_type(prompt: str, relation: str | None = None) -> str | None:
 
 
 @dataclass(frozen=True)
+class BenchmarkProvenance:
+    """Source coordinates needed to trace a request back to its benchmark row."""
+
+    source: str
+    case_id: Any
+    rewrite_index: int | None = None
+
+    @classmethod
+    def from_row(
+        cls,
+        source: str,
+        row: Mapping[str, Any],
+        fallback_case_id: int,
+        rewrite_index: int | None = None,
+    ) -> "BenchmarkProvenance":
+        return cls(
+            source=source,
+            case_id=row.get("case_id", row.get("example_type", fallback_case_id)),
+            rewrite_index=rewrite_index,
+        )
+
+    @property
+    def reference(self) -> str:
+        """Compact source coordinate for reports and audit logs."""
+        suffix = "" if self.rewrite_index is None else f"#{self.rewrite_index}"
+        return f"{self.source}:{self.case_id}{suffix}"
+
+    def to_metadata(self) -> dict[str, object]:
+        return {
+            "benchmark_source": self.source,
+            "benchmark_case_id": self.case_id,
+            "benchmark_rewrite_index": self.rewrite_index,
+            "benchmark_reference": self.reference,
+        }
+
+
+@dataclass(frozen=True)
 class BenchmarkRequestSpec:
     id: str
     prompt: str
@@ -93,6 +130,7 @@ class BenchmarkRequestSpec:
     paraphrases: tuple[str, ...] = ()
     locality_prompts: tuple[str, ...] = ()
     extra_metadata: Mapping[str, object] = field(default_factory=dict)
+    provenance: BenchmarkProvenance | None = None
 
 
 class BenchmarkRequestFactory:
@@ -105,7 +143,9 @@ class BenchmarkRequestFactory:
         self._answer_type_resolver = answer_type_resolver or _infer_answer_type
 
     def create(self, spec: BenchmarkRequestSpec) -> CorrectionRequest:
+        provenance_metadata = spec.provenance.to_metadata() if spec.provenance else {}
         metadata = {
+            **provenance_metadata,
             **dict(spec.extra_metadata),
             "subject": spec.subject,
             "relation": spec.relation,
@@ -169,6 +209,9 @@ def load_counterfact_requests(
                     paraphrases=tuple(paraphrases),
                     locality_prompts=locality,
                     evidence="CounterFact-style benchmark sample.",
+                    provenance=BenchmarkProvenance.from_row(
+                        "counterfact", row, len(requests)
+                    ),
                 )
             )
         )
@@ -214,6 +257,9 @@ def load_knowedit_requests(
                         )
                     ),
                     evidence="KnowEdit-style benchmark sample.",
+                    provenance=BenchmarkProvenance.from_row(
+                        "knowedit", row, len(requests)
+                    ),
                 )
             )
         )
@@ -256,6 +302,9 @@ def load_mquake_requests(
                         ),
                         evidence="MQuAKE-style benchmark sample.",
                         extra_metadata={"mquake_case_id": case_id},
+                        provenance=BenchmarkProvenance.from_row(
+                            "mquake", row, len(requests), len(requests)
+                        ),
                     )
                 )
             )
@@ -320,6 +369,9 @@ def load_ripple_requests(
                     paraphrases=tuple(alias_prompts),
                     locality_prompts=tuple(locality_prompts),
                     evidence="RippleEdits-style benchmark sample.",
+                    provenance=BenchmarkProvenance.from_row(
+                        "ripple", row, len(requests)
+                    ),
                 )
             )
         )
