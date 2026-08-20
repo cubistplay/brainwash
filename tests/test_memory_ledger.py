@@ -4,10 +4,101 @@ from pathlib import Path
 
 from brainwash.io import load_jsonl
 from brainwash.memory import MemoryLedger
+from brainwash.memory.promotion import PromotionPolicy
 from brainwash.schema import CorrectionRequest
 
 
 class MemoryLedgerTests(unittest.TestCase):
+    @staticmethod
+    def _request(
+        request_id: str,
+        target: str,
+        *,
+        risk_level: str = "low",
+        subject: str = "Acme",
+        relation: str = "headquarters",
+    ) -> CorrectionRequest:
+        return CorrectionRequest(
+            id=request_id,
+            prompt=f"Where is {subject} {relation}?",
+            kind="fact",
+            target_output=target,
+            risk_level=risk_level,
+            metadata={"subject": subject, "relation": relation},
+        )
+
+    @staticmethod
+    def _cluster(report, subject: str = "acme"):
+        return next(
+            item for item in report["clusters"] if item["key"]["subject"] == subject
+        )
+
+    def test_promotion_policy_marks_consistent_cluster_ready(self):
+        ledger = MemoryLedger.from_requests(
+            [
+                self._request("one", "Seoul"),
+                self._request("two", "Seoul"),
+                self._request("three", "Seoul"),
+            ]
+        )
+
+        report = ledger.promotion_report(many_min=3)
+        cluster = self._cluster(report)
+
+        self.assertTrue(cluster["ready_for_training"])
+        self.assertEqual(cluster["reasons"], [])
+        self.assertFalse(cluster["requires_manual_review"])
+        self.assertEqual(cluster["targets"], ["Seoul"])
+
+    def test_promotion_policy_explains_minimum_record_block(self):
+        ledger = MemoryLedger.from_requests([self._request("one", "Seoul")])
+
+        cluster = self._cluster(ledger.promotion_report(many_min=2))
+
+        self.assertFalse(cluster["ready_for_training"])
+        self.assertEqual(cluster["reasons"], ["minimum_records: 1/2"])
+        self.assertFalse(cluster["requires_manual_review"])
+
+    def test_promotion_policy_blocks_conflicting_targets_before_training(self):
+        ledger = MemoryLedger.from_requests(
+            [self._request("one", "Seoul"), self._request("two", "Boston")]
+        )
+
+        cluster = self._cluster(ledger.promotion_report(many_min=2))
+
+        self.assertFalse(cluster["ready_for_training"])
+        self.assertEqual(cluster["targets"], ["Boston", "Seoul"])
+        self.assertEqual(cluster["reasons"], ["conflicting_targets: 2 active targets"])
+        self.assertTrue(cluster["requires_manual_review"])
+
+    def test_promotion_policy_requires_review_for_high_risk_cluster(self):
+        ledger = MemoryLedger.from_requests(
+            [
+                self._request("one", "Seoul", risk_level="high"),
+                self._request("two", "Seoul", risk_level="high"),
+            ]
+        )
+
+        cluster = self._cluster(ledger.promotion_report(many_min=2))
+
+        self.assertFalse(cluster["ready_for_training"])
+        self.assertEqual(cluster["reasons"], ["high_risk_requires_review"])
+        self.assertTrue(cluster["requires_manual_review"])
+
+    def test_promotion_policy_allows_explicit_risk_override(self):
+        ledger = MemoryLedger.from_requests(
+            [
+                self._request("one", "Seoul", risk_level="high"),
+                self._request("two", "Seoul", risk_level="high"),
+            ]
+        )
+        policy = PromotionPolicy(many_min=2, require_risk_review=False)
+
+        cluster = self._cluster(ledger.promotion_report(policy=policy))
+
+        self.assertTrue(cluster["ready_for_training"])
+        self.assertEqual(cluster["reasons"], [])
+
     def test_conflicting_active_records_are_reported(self):
         requests = [
             CorrectionRequest(
@@ -41,7 +132,9 @@ class MemoryLedgerTests(unittest.TestCase):
             )
         ]
         with tempfile.TemporaryDirectory() as tmp:
-            artifacts = MemoryLedger.from_requests(requests).write_artifacts(tmp, many_min=300)
+            artifacts = MemoryLedger.from_requests(requests).write_artifacts(
+                tmp, many_min=300
+            )
             self.assertTrue(Path(artifacts["memory_ledger"]).exists())
             self.assertTrue(Path(artifacts["active_memory"]).exists())
             rows = load_jsonl(artifacts["active_memory"])
@@ -50,4 +143,3 @@ class MemoryLedgerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
