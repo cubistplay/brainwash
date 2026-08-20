@@ -29,7 +29,7 @@ class ConversationResolutionRecord:
     status: str
     subject: str | None
     reason: str | None
-    known_subjects: list[str]
+    known_subjects: tuple[str, ...]
 
     @classmethod
     def from_resolution(
@@ -43,7 +43,7 @@ class ConversationResolutionRecord:
             status=resolution.status,
             subject=resolution.subject,
             reason=resolution.reason,
-            known_subjects=list(subjects),
+            known_subjects=tuple(subjects),
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -53,7 +53,7 @@ class ConversationResolutionRecord:
             "status": self.status,
             "subject": self.subject,
             "reason": self.reason,
-            "known_subjects": self.known_subjects,
+            "known_subjects": list(self.known_subjects),
         }
 
 
@@ -68,9 +68,9 @@ class ConversationResolver:
             self.subjects.append(subject)
 
     @property
-    def history(self) -> list[ConversationResolutionRecord]:
+    def history(self) -> tuple[ConversationResolutionRecord, ...]:
 
-        return self._history
+        return tuple(self._history)
 
     def clear_history(self) -> None:
 
