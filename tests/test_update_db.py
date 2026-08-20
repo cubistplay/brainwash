@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -137,6 +138,52 @@ class UpdateDbTests(unittest.TestCase):
                 self.assertTrue(trace["memory_triggered"])
                 self.assertEqual(edit.target_output, "Seoul")
                 self.assertEqual(edit.bad_output, "Redmond")
+
+    def test_run_artifact_import_reports_and_preserves_inactive_lifecycle_event(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "update.db"
+            run_dir = Path(tmp) / "run"
+            run_dir.mkdir()
+            with UpdateDb.create(db_path) as db:
+                db.ingest_requests([self._fact_request()], route="memory_store")
+                memory_id = db.conn.execute("SELECT id FROM memory_records").fetchone()[
+                    "id"
+                ]
+                (run_dir / "memory_lifecycle.jsonl").write_text(
+                    json.dumps(
+                        {
+                            "record_id": memory_id,
+                            "active": "false",
+                            "reason": "expired",
+                            "as_of": "2026-08-21T00:00:00+00:00",
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+                report = db.ingest_run_artifacts(run_dir)
+
+                self.assertEqual(report.lifecycle_events, 1)
+                self.assertEqual(db.lifecycle_events(memory_id)[0]["active"], 0)
+
+    def test_lifecycle_import_rejects_unknown_string_activity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with UpdateDb.create(Path(tmp) / "update.db") as db:
+                db.ingest_requests([self._fact_request()], route="memory_store")
+                memory_id = db.conn.execute("SELECT id FROM memory_records").fetchone()[
+                    "id"
+                ]
+                with self.assertRaisesRegex(ValueError, "active"):
+                    db.ingest_memory_lifecycle_rows(
+                        [
+                            {
+                                "record_id": memory_id,
+                                "active": "still deciding",
+                                "as_of": "2026-08-21T00:00:00+00:00",
+                            }
+                        ]
+                    )
 
     def test_semantic_rerank_over_multiple_candidates(self):
 
