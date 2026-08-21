@@ -1,6 +1,7 @@
+import json
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from brainwash.io import load_jsonl
@@ -208,6 +209,45 @@ class MemoryLedgerTests(unittest.TestCase):
 
         self.assertEqual(lifecycle_rows[0]["reason"], "not_started")
         self.assertEqual(active_rows, [])
+
+    def test_snapshot_export_uses_as_of_for_every_derived_artifact(self):
+        now = datetime.now(timezone.utc)
+        as_of = now - timedelta(days=1)
+        valid_from = now - timedelta(hours=12)
+        ledger = MemoryLedger.from_requests(
+            [
+                CorrectionRequest(
+                    id="future-at-snapshot",
+                    prompt="Where is Acme HQ?",
+                    kind="fact",
+                    target_output="Seoul",
+                    metadata={
+                        "subject": "Acme",
+                        "relation": "headquarters",
+                        "valid_from": valid_from.isoformat().replace("+00:00", "Z"),
+                    },
+                )
+            ]
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            artifacts = ledger.write_artifacts(tmp, many_min=1, as_of=as_of)
+
+            self.assertEqual(load_jsonl(artifacts["active_memory"]), [])
+            self.assertEqual(
+                json.loads(Path(artifacts["memory_index"]).read_text()), {}
+            )
+            self.assertEqual(
+                json.loads(Path(artifacts["promotion_report"]).read_text())["clusters"],
+                [],
+            )
+
+    def test_snapshot_export_rejects_naive_as_of(self):
+        ledger = MemoryLedger.from_requests([self._request("one", "Seoul")])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "timezone-aware"):
+                ledger.write_artifacts(tmp, as_of=datetime(2026, 8, 21))
 
     def test_conflicting_active_records_are_reported(self):
         requests = [
