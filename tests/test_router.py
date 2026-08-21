@@ -139,6 +139,59 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(data["training_objective"], "sft")
         self.assertEqual(data["implementation"], "qlora_adapter")
 
+    def test_route_lanes_separates_broad_corrections_from_memory_facts(self):
+        router = BrainwashRouter()
+        result = router.route_lanes(
+            [
+                CorrectionRequest(
+                    id="fact-1",
+                    prompt="Where is Acme HQ?",
+                    kind="fact",
+                    target_output="Seoul",
+                ),
+                CorrectionRequest(
+                    id="domain-1",
+                    prompt="Use the updated company policy.",
+                    kind="domain",
+                    target_output="Use policy v2.",
+                    scope="broad",
+                ),
+            ]
+        )
+
+        lanes = {lane.name: lane for lane in result.lanes}
+
+        self.assertEqual(lanes["memory"].plan.algorithm, AlgorithmName.MEMORY_STORE)
+        self.assertEqual(lanes["broad"].plan.algorithm, AlgorithmName.QLORA_SFT)
+        self.assertEqual(lanes["memory"].request_ids, ("fact-1",))
+        self.assertEqual(lanes["broad"].request_ids, ("domain-1",))
+
+    def test_route_lanes_record_original_request_positions(self):
+        router = BrainwashRouter()
+        result = router.route_lanes(
+            [
+                CorrectionRequest(
+                    id="fact-1",
+                    prompt="Where is Acme HQ?",
+                    kind="fact",
+                    target_output="Seoul",
+                ),
+                CorrectionRequest(
+                    id="behavior-1",
+                    prompt="Respond concisely.",
+                    kind="behavior",
+                    chosen="Concise response.",
+                    rejected="Long response.",
+                ),
+            ]
+        )
+
+        lanes = {lane.name: lane for lane in result.lanes}
+
+        self.assertEqual(result.request_count, 2)
+        self.assertEqual(lanes["memory"].request_positions, (0,))
+        self.assertEqual(lanes["behavior"].request_positions, (1,))
+
 
 if __name__ == "__main__":
     unittest.main()
