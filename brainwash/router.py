@@ -107,6 +107,7 @@ class RoutingLane:
 
     name: str
     request_ids: tuple[str, ...]
+    request_positions: tuple[int, ...]
     plan: AlgorithmPlan
 
     @property
@@ -117,6 +118,7 @@ class RoutingLane:
         return {
             "name": self.name,
             "request_ids": list(self.request_ids),
+            "request_positions": list(self.request_positions),
             "request_count": self.request_count,
             "plan": self.plan.to_dict(),
         }
@@ -329,21 +331,37 @@ class BrainwashRouter:
 
         if not requests:
             raise ValueError("Cannot route an empty correction batch.")
-        lanes = {
-            "behavior": [request for request in requests if request.is_behavioral],
-            "memory": [request for request in requests if not request.is_behavioral],
+        lane_requests: dict[str, list[tuple[int, CorrectionRequest]]] = {
+            "behavior": [],
+            "broad": [],
+            "memory": [],
         }
+        for position, request in enumerate(requests):
+            lane_requests[self._lane_name(request)].append((position, request))
         return RoutingLaneBatch(
             lanes=tuple(
                 RoutingLane(
                     name=name,
-                    request_ids=tuple(str(request.id) for request in lane_requests),
-                    plan=self.route(lane_requests),
+                    request_ids=tuple(str(request.id) for _, request in entries),
+                    request_positions=tuple(position for position, _ in entries),
+                    plan=self.route([request for _, request in entries]),
                 )
-                for name, lane_requests in lanes.items()
-                if lane_requests
+                for name, entries in lane_requests.items()
+                if entries
             )
         )
+
+    @staticmethod
+    def _lane_name(request: CorrectionRequest) -> str:
+        if request.is_behavioral:
+            return "behavior"
+        if request.kind.value == "domain" or request.scope in {
+            "broad",
+            "domain",
+            "global",
+        }:
+            return "broad"
+        return "memory"
 
 
 def _warnings(stats: BatchStats) -> list[str]:
