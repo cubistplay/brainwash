@@ -276,6 +276,36 @@ class MemoryEditRuntimeTests(unittest.TestCase):
         self.assertTrue(trigger.memory_triggered)
         self.assertEqual(trigger.edit_id, "okc-coach")
 
+    def test_batch_trigger_preserves_duplicate_prompt_order(self):
+        store = MemoryEditStore([self._memory_edit()])
+        matched = "Where is Microsoft headquartered?"
+        unmatched = "Who is Microsoft's CEO?"
+
+        batch = store.evaluate_many([matched, unmatched, matched])
+
+        self.assertEqual(batch.request_count, 3)
+        self.assertEqual(batch.triggered_count, 2)
+        self.assertEqual(batch.blocked_count, 1)
+        self.assertEqual(
+            [trigger.prompt for trigger in batch.triggers],
+            [matched, unmatched, matched],
+        )
+        self.assertEqual(
+            [
+                edit.id if edit else None
+                for edit in store.retrieve_many([matched, unmatched, matched])
+            ],
+            ["ms-hq", None, "ms-hq"],
+        )
+
+    def test_batch_trigger_counts_only_memory_triggered_results(self):
+        store = MemoryEditStore([self._memory_edit()])
+
+        batch = store.evaluate_many(["Who is Microsoft's CEO?"])
+
+        self.assertEqual(batch.triggered_count, 0)
+        self.assertEqual(batch.blocked_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
