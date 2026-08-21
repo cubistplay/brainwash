@@ -100,6 +100,42 @@ class RoutingContext:
         )
 
 
+@dataclass(frozen=True)
+class RoutingLane:
+
+    name: str
+    request_ids: tuple[str, ...]
+    plan: AlgorithmPlan
+
+    @property
+    def request_count(self) -> int:
+        return len(self.request_ids)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "request_ids": list(self.request_ids),
+            "request_count": self.request_count,
+            "plan": self.plan.to_dict(),
+        }
+
+
+@dataclass(frozen=True)
+class RoutingLaneBatch:
+
+    lanes: tuple[RoutingLane, ...]
+
+    @property
+    def request_count(self) -> int:
+        return sum(lane.request_count for lane in self.lanes)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "request_count": self.request_count,
+            "lanes": [lane.to_dict() for lane in self.lanes],
+        }
+
+
 class RoutingPolicy(ABC):
 
     @abstractmethod
@@ -281,6 +317,26 @@ class BrainwashRouter:
             if (plan := policy.select(context)) is not None:
                 return plan
         raise RuntimeError("No routing policy selected this correction batch.")
+
+    def route_lanes(self, requests: list[CorrectionRequest]) -> RoutingLaneBatch:
+
+        if not requests:
+            raise ValueError("Cannot route an empty correction batch.")
+        lanes = {
+            "behavior": [request for request in requests if request.is_behavioral],
+            "memory": [request for request in requests if not request.is_behavioral],
+        }
+        return RoutingLaneBatch(
+            lanes=tuple(
+                RoutingLane(
+                    name=name,
+                    request_ids=tuple(str(request.id) for request in lane_requests),
+                    plan=self.route(lane_requests),
+                )
+                for name, lane_requests in lanes.items()
+                if lane_requests
+            )
+        )
 
 
 def _warnings(stats: BatchStats) -> list[str]:
