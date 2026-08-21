@@ -310,10 +310,10 @@ class MemoryLedger:
                 by_key[record.key] = record
         return list(by_key.values())
 
-    def conflicts(self) -> list[dict[str, Any]]:
+    def conflicts(self, *, as_of: datetime | None = None) -> list[dict[str, Any]]:
         conflicts: list[dict[str, Any]] = []
         grouped: dict[tuple[str, str, str], list[MemoryRecord]] = {}
-        for record in self.active_records():
+        for record in self.active_records(as_of=as_of):
             grouped.setdefault(record.key, []).append(record)
         for key, records in grouped.items():
             targets = {_normalize_key(record.target) for record in records}
@@ -329,9 +329,9 @@ class MemoryLedger:
             )
         return conflicts
 
-    def exact_index(self) -> dict[str, str]:
+    def exact_index(self, *, as_of: datetime | None = None) -> dict[str, str]:
         index: dict[str, str] = {}
-        for record in self.active_snapshot():
+        for record in self.active_snapshot(as_of=as_of):
             for pattern in record.prompt_patterns:
                 index[_normalize_key(pattern)] = record.id
             index["|".join(record.key)] = record.id
@@ -342,6 +342,7 @@ class MemoryLedger:
         many_min: int | None = None,
         *,
         policy: PromotionPolicy | None = None,
+        as_of: datetime | None = None,
     ) -> dict[str, object]:
         """Report policy decisions for active records without changing the ledger.
 
@@ -353,7 +354,7 @@ class MemoryLedger:
         if policy is not None and many_min is not None and policy.many_min != many_min:
             raise ValueError("many_min must match the explicit promotion policy")
         resolved_policy = policy or PromotionPolicy(many_min=many_min or 300)
-        return resolved_policy.report(self.active_records())
+        return resolved_policy.report(self.active_records(as_of=as_of))
 
     def snapshot_manifest(
         self, *, as_of: datetime | None = None
@@ -382,6 +383,7 @@ class MemoryLedger:
         *,
         as_of: datetime | None = None,
     ) -> dict[str, str]:
+        snapshot_as_of = self._validated_snapshot_as_of(as_of)
         target = ensure_dir(output_dir)
         ledger_path = write_jsonl(
             target / "memory_ledger.jsonl",
@@ -389,20 +391,28 @@ class MemoryLedger:
         )
         active_path = write_jsonl(
             target / "active_memory.jsonl",
-            (record.to_dict() for record in self.active_snapshot(as_of=as_of)),
+            (record.to_dict() for record in self.active_snapshot(as_of=snapshot_as_of)),
         )
         lifecycle_path = write_jsonl(
             target / "memory_lifecycle.jsonl",
-            (decision.to_dict() for decision in self.lifecycle_decisions(as_of=as_of)),
+            (
+                decision.to_dict()
+                for decision in self.lifecycle_decisions(as_of=snapshot_as_of)
+            ),
         )
-        conflicts_path = write_json(target / "memory_conflicts.json", self.conflicts())
-        index_path = write_json(target / "memory_index.json", self.exact_index())
+        conflicts_path = write_json(
+            target / "memory_conflicts.json", self.conflicts(as_of=snapshot_as_of)
+        )
+        index_path = write_json(
+            target / "memory_index.json", self.exact_index(as_of=snapshot_as_of)
+        )
         promotion_path = write_json(
-            target / "promotion_report.json", self.promotion_report(many_min)
+            target / "promotion_report.json",
+            self.promotion_report(many_min, as_of=snapshot_as_of),
         )
         snapshot_path = write_json(
             target / "memory_snapshot.json",
-            self.snapshot_manifest(as_of=as_of).to_dict(),
+            self.snapshot_manifest(as_of=snapshot_as_of).to_dict(),
         )
         return {
             "memory_ledger": str(ledger_path),
@@ -420,3 +430,9 @@ class MemoryLedger:
         if as_of is not None:
             return MemoryLifecyclePolicy(as_of)
         return self.lifecycle_policy or MemoryLifecyclePolicy()
+
+    @staticmethod
+    def _validated_snapshot_as_of(as_of: datetime | None) -> datetime | None:
+        if as_of is not None and (as_of.tzinfo is None or as_of.utcoffset() is None):
+            raise ValueError("snapshot as_of must be timezone-aware")
+        return as_of
