@@ -146,6 +146,42 @@ class MemoryTrigger:
 
 
 @dataclass(frozen=True)
+class MemoryTriggerBatch:
+
+    triggers: dict[str, MemoryTrigger]
+
+    @property
+    def request_count(self) -> int:
+        return len(self.triggers)
+
+    @property
+    def triggered_count(self) -> int:
+        return len(self.triggers)
+
+    @property
+    def blocked_count(self) -> int:
+        return sum(trigger.blocked for trigger in self.triggers.values())
+
+    @property
+    def reasons(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for trigger in self.triggers.values():
+            counts[trigger.reason] = counts.get(trigger.reason, 0) + 1
+        return counts
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "request_count": self.request_count,
+            "triggered_count": self.triggered_count,
+            "blocked_count": self.blocked_count,
+            "reasons": self.reasons,
+            "triggers": {
+                prompt: trigger.to_dict() for prompt, trigger in self.triggers.items()
+            },
+        }
+
+
+@dataclass(frozen=True)
 class MemoryMatchCandidate:
 
     edit: MemoryEdit
@@ -256,6 +292,19 @@ class MemoryEditStore:
 
     def retrieve(self, prompt: str) -> MemoryEdit | None:
         return self.evaluate_trigger(prompt).edit
+
+    def evaluate_many(self, prompts: Sequence[str]) -> MemoryTriggerBatch:
+
+        return MemoryTriggerBatch(
+            triggers={prompt: self.evaluate_trigger(prompt) for prompt in prompts}
+        )
+
+    def retrieve_many(self, prompts: Sequence[str]) -> dict[str, MemoryEdit | None]:
+
+        return {
+            prompt: trigger.edit
+            for prompt, trigger in self.evaluate_many(prompts).triggers.items()
+        }
 
     def evaluate_trigger(self, prompt: str) -> MemoryTrigger:
         best_match = self.match_policy.best_match(prompt, self.edits)
