@@ -149,7 +149,7 @@ class MemoryTrigger:
 class MemoryTriggerBatch:
     """Serializable summary of memory trigger decisions for a query batch."""
 
-    triggers: dict[str, MemoryTrigger]
+    triggers: tuple[MemoryTrigger, ...]
 
     @property
     def request_count(self) -> int:
@@ -157,16 +157,16 @@ class MemoryTriggerBatch:
 
     @property
     def triggered_count(self) -> int:
-        return len(self.triggers)
+        return sum(trigger.memory_triggered for trigger in self.triggers)
 
     @property
     def blocked_count(self) -> int:
-        return sum(trigger.blocked for trigger in self.triggers.values())
+        return sum(trigger.blocked for trigger in self.triggers)
 
     @property
     def reasons(self) -> dict[str, int]:
         counts: dict[str, int] = {}
-        for trigger in self.triggers.values():
+        for trigger in self.triggers:
             counts[trigger.reason] = counts.get(trigger.reason, 0) + 1
         return counts
 
@@ -176,9 +176,7 @@ class MemoryTriggerBatch:
             "triggered_count": self.triggered_count,
             "blocked_count": self.blocked_count,
             "reasons": self.reasons,
-            "triggers": {
-                prompt: trigger.to_dict() for prompt, trigger in self.triggers.items()
-            },
+            "triggers": [trigger.to_dict() for trigger in self.triggers],
         }
 
 
@@ -306,19 +304,16 @@ class MemoryEditStore:
         return self.evaluate_trigger(prompt).edit
 
     def evaluate_many(self, prompts: Sequence[str]) -> MemoryTriggerBatch:
-        """Evaluate a batch of prompts and retain one trigger per prompt value."""
+        """Evaluate a batch while preserving the input's order and duplicates."""
 
         return MemoryTriggerBatch(
-            triggers={prompt: self.evaluate_trigger(prompt) for prompt in prompts}
+            triggers=tuple(self.evaluate_trigger(prompt) for prompt in prompts)
         )
 
-    def retrieve_many(self, prompts: Sequence[str]) -> dict[str, MemoryEdit | None]:
-        """Return the matched edit for each prompt value in a batch."""
+    def retrieve_many(self, prompts: Sequence[str]) -> list[MemoryEdit | None]:
+        """Return one matched edit for each input prompt."""
 
-        return {
-            prompt: trigger.edit
-            for prompt, trigger in self.evaluate_many(prompts).triggers.items()
-        }
+        return [trigger.edit for trigger in self.evaluate_many(prompts).triggers]
 
     def evaluate_trigger(self, prompt: str) -> MemoryTrigger:
         best_match = self.match_policy.best_match(prompt, self.edits)
