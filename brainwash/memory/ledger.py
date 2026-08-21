@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha1
@@ -173,6 +174,23 @@ class MemoryLifecycleDecision:
         }
 
 
+@dataclass(frozen=True)
+class MemorySnapshotManifest:
+
+    as_of: str
+    active_memory: int
+    inactive_memory: int
+    inactive_reasons: tuple[tuple[str, int], ...]
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "as_of": self.as_of,
+            "active_memory": self.active_memory,
+            "inactive_memory": self.inactive_memory,
+            "inactive_reasons": dict(self.inactive_reasons),
+        }
+
+
 class MemoryLifecyclePolicy:
 
     def __init__(self, as_of: datetime | None = None) -> None:
@@ -263,9 +281,9 @@ class MemoryLedger:
             if decision.active
         ]
 
-    def active_snapshot(self) -> list[MemoryRecord]:
+    def active_snapshot(self, *, as_of: datetime | None = None) -> list[MemoryRecord]:
         by_key: dict[tuple[str, str, str], MemoryRecord] = {}
-        for record in self.active_records():
+        for record in self.active_records(as_of=as_of):
             current = by_key.get(record.key)
             if current is None or (record.priority, record.created_at) >= (
                 current.priority,
@@ -313,8 +331,31 @@ class MemoryLedger:
         resolved_policy = policy or PromotionPolicy(many_min=many_min or 300)
         return resolved_policy.report(self.active_records())
 
+    def snapshot_manifest(
+        self, *, as_of: datetime | None = None
+    ) -> MemorySnapshotManifest:
+
+        decisions = self.lifecycle_decisions(as_of=as_of)
+        inactive_reasons = Counter(
+            decision.reason for decision in decisions if not decision.active
+        )
+        return MemorySnapshotManifest(
+            as_of=(
+                decisions[0].as_of
+                if decisions
+                else self._resolved_lifecycle_policy(as_of).as_of_iso
+            ),
+            active_memory=sum(decision.active for decision in decisions),
+            inactive_memory=sum(not decision.active for decision in decisions),
+            inactive_reasons=tuple(sorted(inactive_reasons.items())),
+        )
+
     def write_artifacts(
-        self, output_dir: str | Path, many_min: int = 300
+        self,
+        output_dir: str | Path,
+        many_min: int = 300,
+        *,
+        as_of: datetime | None = None,
     ) -> dict[str, str]:
         target = ensure_dir(output_dir)
         ledger_path = write_jsonl(
@@ -323,16 +364,20 @@ class MemoryLedger:
         )
         active_path = write_jsonl(
             target / "active_memory.jsonl",
-            (record.to_dict() for record in self.active_snapshot()),
+            (record.to_dict() for record in self.active_snapshot(as_of=as_of)),
         )
         lifecycle_path = write_jsonl(
             target / "memory_lifecycle.jsonl",
-            (decision.to_dict() for decision in self.lifecycle_decisions()),
+            (decision.to_dict() for decision in self.lifecycle_decisions(as_of=as_of)),
         )
         conflicts_path = write_json(target / "memory_conflicts.json", self.conflicts())
         index_path = write_json(target / "memory_index.json", self.exact_index())
         promotion_path = write_json(
             target / "promotion_report.json", self.promotion_report(many_min)
+        )
+        snapshot_path = write_json(
+            target / "memory_snapshot.json",
+            self.snapshot_manifest(as_of=as_of).to_dict(),
         )
         return {
             "memory_ledger": str(ledger_path),
@@ -341,6 +386,7 @@ class MemoryLedger:
             "memory_conflicts": str(conflicts_path),
             "memory_index": str(index_path),
             "promotion_report": str(promotion_path),
+            "memory_snapshot": str(snapshot_path),
         }
 
     def _resolved_lifecycle_policy(
